@@ -112,7 +112,7 @@ class BotsGlobal
 
 class BotsConfig
 {
-	int Version = 1;
+	int Version = 2;
 	int NextCampId = 1;
 	ref BotsGlobal Global = new BotsGlobal();
 	ref array<ref BotsFaction> Factions = new array<ref BotsFaction>();
@@ -165,8 +165,13 @@ class BotsConfig
 			if (f.Bodies == "")
 				f.Bodies = def.Bodies;
 		}
+		// an old file (version 1) knows nothing of dogs: each camp gets one
+		bool addDogs = Version < 2;
+		Version = 2;
 		foreach (BotsCamp c : Camps)
 		{
+			if (addDogs)
+				c.Dogs = 1;
 			c.Grenadiers = 0;
 			if (c.Id >= NextCampId)
 				NextCampId = c.Id + 1;

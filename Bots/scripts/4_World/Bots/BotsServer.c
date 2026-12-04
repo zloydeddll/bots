@@ -184,6 +184,7 @@ class BotsServer
 					continue;
 				if (ds.Dog)
 				{
+					Print("[Bots] camp " + camp.Id + ": a dog died");
 					ds.Dog = null;          // the body stays (it can be skinned)
 					ds.BackAt = m_Time + camp.RespawnMinutes * 60;
 				}
@@ -244,6 +245,7 @@ class BotsServer
 			}
 		}
 		int dogs = BotsUtil.ClampInt(camp.Dogs, 0, 10);
+		Print("[Bots] camp " + camp.Id + ": bots " + st.Slots.Count() + ", dogs " + dogs);
 		for (int dg = 0; dg < dogs; dg++)
 			st.Dogs.Insert(new BotsDogSlot());
 		m_States.Set(camp.Id, st);
@@ -326,6 +328,7 @@ class BotsServer
 			return null;
 		}
 		dog.Bots_SetDog(new BotDog(dog, camp));
+		Print("[Bots] camp " + camp.Id + ": a dog " + kind + " at " + pos.ToString());
 		return dog;
 	}
 

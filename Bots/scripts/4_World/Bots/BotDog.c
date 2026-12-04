@@ -19,6 +19,8 @@ class BotDog : Managed
 	float m_AttackIn;
 	float m_BiteIn = -1;
 	float m_Yaw;
+	float m_DiagIn = 3;
+	int m_DiagLeft = 8;
 
 	ref array<vector> m_Path = new array<vector>();
 	int m_PathIdx;
@@ -47,6 +49,23 @@ class BotDog : Managed
 		if (!ic || ic.IsDead() || finished || m_Dog.m_DamageHitToProcess)
 			return false;
 
+		m_DiagIn -= dt;
+		if (m_DiagIn <= 0 && m_DiagLeft > 0)
+		{
+			m_DiagIn = 10;
+			m_DiagLeft--;
+			string hName = "none";
+			float hDist = -1;
+			if (m_Handler)
+			{
+				hName = m_Handler.GetType();
+				hDist = vector.Distance(m_Handler.GetPosition(), m_Dog.GetPosition());
+			}
+			string tName = "none";
+			if (m_Target)
+				tName = m_Target.GetType();
+			Print("[Bots] dog diag camp " + m_CampId + " " + m_Dog.GetType() + " cmd " + cmd + " handler " + hName + " " + hDist + "m target " + tName + " pos " + m_Dog.GetPosition().ToString());
+		}
 		m_AttackIn -= dt;
 		m_PathIn -= dt;
 		m_ThinkIn -= dt;
