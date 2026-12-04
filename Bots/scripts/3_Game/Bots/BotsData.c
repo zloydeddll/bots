@@ -83,6 +83,7 @@ class BotsCamp
 	float Aggro = 70;            // a player closer than this is attacked (the snipers watch farther)
 	int Riflemen = 4;
 	int Snipers = 1;
+	int Dogs = 1;                // dobermanns walking with the bots and attacking with them
 	int Grenadiers;              // not used any more (the grenadiers were removed); kept so old files load
 	int RespawnMinutes = 20;     // a killed bot comes back after this time (when no player is near)
 	bool Enabled = true;

@@ -44,6 +44,7 @@ class MenuBots extends AdminHudSubMenu
 	protected ButtonWidget m_BtnFaction;
 	protected EditBoxWidget m_EdRiflemen;
 	protected EditBoxWidget m_EdSnipers;
+	protected EditBoxWidget m_EdDogs;
 	protected EditBoxWidget m_EdRadius;
 	protected EditBoxWidget m_EdAggro;
 	protected EditBoxWidget m_EdRespawn;
@@ -331,6 +332,7 @@ class MenuBots extends AdminHudSubMenu
 		m_BtnFaction = null;
 		m_EdRiflemen = null;
 		m_EdSnipers = null;
+		m_EdDogs = null;
 		m_EdRadius = null;
 		m_EdAggro = null;
 		m_EdRespawn = null;
@@ -393,6 +395,8 @@ class MenuBots extends AdminHudSubMenu
 		m_EdAggro = MkEdit(ex, 0.37, 0.1, 0.05);
 		MkLabel(true, "Возрождение, мин", x, 0.43, lw, 0.05);
 		m_EdRespawn = MkEdit(ex, 0.43, 0.1, 0.05);
+		MkLabel(true, "Доберманов", x, 0.49, lw, 0.05);
+		m_EdDogs = MkEdit(ex, 0.49, 0.1, 0.05);
 		m_BtnEnabled = MkButton(true, "", x, 0.56, 0.285, 0.05);
 		m_BtnHere = MkButton(true, "", x + 0.295, 0.56, 0.285, 0.05);
 		m_PosLabel = MkLabel(true, "", x, 0.62, 0.58, 0.04);
@@ -485,7 +489,7 @@ class MenuBots extends AdminHudSubMenu
 		int sel = -1;
 		foreach (BotsCamp c : Cfg().Camps)
 		{
-			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers;
+			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers + "/" + c.Dogs;
 			if (!c.Enabled)
 				row += "  ·  выкл";
 			int r = m_CampList.AddItem(row, null, 0);
@@ -524,6 +528,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdFaction = c.Faction;
 		Put(m_EdRiflemen, c.Riflemen.ToString());
 		Put(m_EdSnipers, c.Snipers.ToString());
+		Put(m_EdDogs, c.Dogs.ToString());
 		Put(m_EdRadius, Num(c.Radius));
 		Put(m_EdAggro, Num(c.Aggro));
 		Put(m_EdRespawn, c.RespawnMinutes.ToString());
@@ -562,6 +567,7 @@ class MenuBots extends AdminHudSubMenu
 		c.Faction = m_EdFaction;
 		c.Riflemen = IntOf(m_EdRiflemen, 4);
 		c.Snipers = IntOf(m_EdSnipers, 1);
+		c.Dogs = IntOf(m_EdDogs, 1);
 		c.Radius = FloatOf(m_EdRadius, 35);
 		c.Aggro = FloatOf(m_EdAggro, 70);
 		c.RespawnMinutes = IntOf(m_EdRespawn, 20);

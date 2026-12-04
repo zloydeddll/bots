@@ -8,11 +8,18 @@ class BotsSlot
 	float BackAt;            // game time (s) when a killed bot of this place may come back; 0 = may now
 };
 
+class BotsDogSlot
+{
+	DayZAnimal Dog;
+	float BackAt;
+};
+
 class BotsCampState
 {
 	int CampId;
 	bool Active;
 	ref array<ref BotsSlot> Slots = new array<ref BotsSlot>();
+	ref array<ref BotsDogSlot> Dogs = new array<ref BotsDogSlot>();
 };
 
 class BotsCorpse
@@ -171,6 +178,18 @@ class BotsServer
 				if (m_Time >= slot.BackAt && nearest > RESPAWN_CLEAR)
 					SpawnSlot(camp, slot);
 			}
+			foreach (BotsDogSlot ds : st.Dogs)
+			{
+				if (ds.Dog && ds.Dog.IsAlive())
+					continue;
+				if (ds.Dog)
+				{
+					ds.Dog = null;          // the body stays (it can be skinned)
+					ds.BackAt = m_Time + camp.RespawnMinutes * 60;
+				}
+				if (m_Time >= ds.BackAt && nearest > RESPAWN_CLEAR)
+					SpawnDogSlot(camp, ds);
+			}
 		}
 
 		for (int c = m_Corpses.Count() - 1; c >= 0; c--)
@@ -208,7 +227,7 @@ class BotsServer
 		BotsCampState st;
 		if (m_States.Find(camp.Id, st))
 		{
-			if (st.Slots.Count() == camp.Riflemen + camp.Snipers)
+			if (st.Slots.Count() == camp.Riflemen + camp.Snipers && st.Dogs.Count() == BotsUtil.ClampInt(camp.Dogs, 0, 10))
 				return st;
 			Deactivate(st);
 		}
@@ -224,6 +243,9 @@ class BotsServer
 				st.Slots.Insert(slot);
 			}
 		}
+		int dogs = BotsUtil.ClampInt(camp.Dogs, 0, 10);
+		for (int dg = 0; dg < dogs; dg++)
+			st.Dogs.Insert(new BotsDogSlot());
 		m_States.Set(camp.Id, st);
 		return st;
 	}
@@ -235,6 +257,11 @@ class BotsServer
 		{
 			if (m_Time >= slot.BackAt)
 				SpawnSlot(camp, slot);
+		}
+		foreach (BotsDogSlot ds : st.Dogs)
+		{
+			if (m_Time >= ds.BackAt)
+				SpawnDogSlot(camp, ds);
 		}
 	}
 
@@ -248,6 +275,58 @@ class BotsServer
 				GetGame().ObjectDelete(slot.Bot);
 			slot.Bot = null;
 		}
+		DeleteDogs(st);
+	}
+
+	protected void DeleteDogs(BotsCampState st)
+	{
+		foreach (BotsDogSlot ds : st.Dogs)
+		{
+			if (ds.Dog && ds.Dog.IsAlive())
+				GetGame().ObjectDelete(ds.Dog);
+			ds.Dog = null;
+		}
+	}
+
+	// ---------------------------------------------------------------- dogs
+
+	protected void SpawnDogSlot(BotsCamp camp, BotsDogSlot ds)
+	{
+		ds.Dog = SpawnDog(camp);
+		ds.BackAt = 0;
+		if (!ds.Dog)
+			ds.BackAt = m_Time + 300;
+	}
+
+	protected DayZAnimal SpawnDog(BotsCamp camp)
+	{
+		array<string> kinds = new array<string>();
+		if (camp.Faction == BotsFactionId.MILITARY)
+		{
+			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Vest");
+			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Brown");
+		}
+		else
+		{
+			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Bloody");
+			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Skinny");
+			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Bald");
+		}
+		string kind = kinds.GetRandomElement();
+		vector pos = camp.Pos;
+		float ang = Math.RandomFloat(0, Math.PI2);
+		float r = Math.RandomFloat(1, Math.Max(2, camp.Radius * 0.5));
+		pos[0] = pos[0] + Math.Cos(ang) * r;
+		pos[2] = pos[2] + Math.Sin(ang) * r;
+		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+		DayZAnimal dog = DayZAnimal.Cast(GetGame().CreateObject(kind, pos, false, true));
+		if (!dog)
+		{
+			Print("[Bots] !!! cannot create a dog " + kind + " (camp «" + camp.Name + "»): this game version has no dobermann?");
+			return null;
+		}
+		dog.Bots_SetDog(new BotDog(dog, camp));
+		return dog;
 	}
 
 	protected void SpawnSlot(BotsCamp camp, BotsSlot slot)
@@ -519,6 +598,7 @@ class BotsServer
 		camp.Aggro = Math.Clamp(camp.Aggro, 5, 500);
 		camp.Riflemen = BotsUtil.ClampInt(camp.Riflemen, 0, 30);
 		camp.Snipers = BotsUtil.ClampInt(camp.Snipers, 0, 30);
+		camp.Dogs = BotsUtil.ClampInt(camp.Dogs, 0, 10);
 		camp.Grenadiers = 0;
 		camp.RespawnMinutes = BotsUtil.ClampInt(camp.RespawnMinutes, 1, 1440);
 		if (camp.Name == "")
@@ -588,6 +668,9 @@ class BotsServer
 			slot.Bot = null;
 			slot.BackAt = 0;
 		}
+		DeleteDogs(st);
+		foreach (BotsDogSlot dsr : st.Dogs)
+			dsr.BackAt = 0;
 		st.Active = false;
 	}
 
