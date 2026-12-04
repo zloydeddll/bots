@@ -734,9 +734,19 @@ class BotBrain : Managed
 	// passes through some roofs and floors of the map's buildings)
 	protected bool CanSee(EntityAI t)
 	{
+		if (HeadInWall())
+			return false;
 		if (!CanSeeView(t))
 			return false;
 		return !BuildingBetween(t);
+	}
+
+	// the head poked through a wall (standing pressed to it): from the chest to the eyes there is a wall
+	protected bool HeadInWall()
+	{
+		vector chest = m_Bot.GetPosition() + Vector(0, 1.1, 0);
+		vector contact;
+		return SolidHit(chest, EyePos(), null, contact);
 	}
 
 	protected bool BuildingBetween(EntityAI t)
@@ -744,7 +754,7 @@ class BotBrain : Managed
 		vector to = AimPoint(t);
 		vector from = EyePos();
 		vector dir = vector.Direction(from, to).Normalized();
-		from = from + dir * 0.4;
+		from = from + dir * 0.05;   // from the eyes (0.4 m ahead was already behind a wall the bot leans on)
 		for (int tries = 0; tries < 6; tries++)
 		{
 			if (vector.Distance(from, to) < 0.5)
@@ -807,7 +817,7 @@ class BotBrain : Managed
 		vector to = AimPoint(t);
 		vector from = EyePos();
 		vector dir = vector.Direction(from, to).Normalized();
-		from = from + dir * 0.4;
+		from = from + dir * 0.05;   // from the eyes (0.4 m ahead was already behind a wall the bot leans on)
 		// a player in a car: the ray hits the car, that is seeing him (the glass is no cover)
 		Object veh = null;
 		Human hum = Human.Cast(t);
@@ -2256,6 +2266,12 @@ class BotBrain : Managed
 			m_ReloadIn = Math.RandomFloat(2.5, 4);
 			return;
 		}
+		if (!CanSee(m_Target))
+		{
+			m_Sees = false;          // a wall in the way now: no shot
+			m_FireIn = 0.3;
+			return;
+		}
 		if (!FireShot(wpn))
 		{
 			// a friend is in the way: wait a bit, look for another place to shoot from
@@ -2343,7 +2359,7 @@ class BotBrain : Managed
 		vector from = EyePos();
 		vector aimAt = AimPoint(m_Target) + m_Offset;
 		vector dir = vector.Direction(from, aimAt).Normalized();
-		from = from + dir * 0.5;
+		from = from + dir * 0.05;
 		vector to = from + dir * (m_Range + 30);
 		vector contact;
 		vector contactDir;
@@ -2369,9 +2385,16 @@ class BotBrain : Managed
 				break;
 			}
 			if (!first)
-				break;
-			if (Building.Cast(first) && m_Sees && vector.Distance(contact, from) < vector.Distance(aimAt, from) - 0.5)
 			{
+				if (hits.Count() == 0)
+					break;                                 // the ground
+				from = contact + dir * 0.1;                // only own gear: on past it
+				continue;
+			}
+			if (!first.IsMan() && !DayZCreature.Cast(first) && vector.Distance(contact, from) < vector.Distance(aimAt, from) - 0.5)
+			{
+				if (!ThinAt(contact, dir))
+					return false;                          // a wall: no shot through it
 				from = contact + dir * 0.15;               // through the glass
 				continue;
 			}
@@ -2399,6 +2422,15 @@ class BotBrain : Managed
 		if (coef > 0)
 			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
 		return true;
+	}
+
+	// glass (a few centimetres), not a wall
+	protected bool ThinAt(vector contact, vector dir)
+	{
+		vector back;
+		if (!SolidHit(contact + dir * 0.25, contact - dir * 0.02, null, back))
+			return false;
+		return vector.Distance(back, contact) <= 0.06;
 	}
 
 	// where the bullet lands on the body: mostly the chest, sometimes the head (more often for a good shot)
