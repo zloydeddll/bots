@@ -152,6 +152,11 @@ class BotBrain : Managed
 			m_ThinkIn = THINK_TIME + Math.RandomFloat(0, 0.1);
 			Think();
 		}
+		if (m_ThrowStage > 0)
+		{
+			ThrowStep(dt, hic);
+			return;
+		}
 		m_SinceSeen += dt;
 		m_ReplanIn -= dt;
 		m_UnderFire -= dt;
@@ -229,6 +234,11 @@ class BotBrain : Managed
 				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 10)
 				{
 					speed = 1;
+					raise = true;
+				}
+				else if (AheadOfGroup(pos) > 10)
+				{
+					speed = 1;          // far ahead of the others: slower, so the group stays together
 					raise = true;
 				}
 			}
@@ -600,8 +610,8 @@ class BotBrain : Managed
 		m_SinceSeen = 0;
 		m_Sees = CanSee(t);
 		// each bot runs to its own side of the enemy, not all into one point
-		m_ChaseOffset = Vector(Math.RandomFloat(0, 360), 0, 0).AnglesToVector() * Math.RandomFloat(3, 8);
-		m_ChaseOffset[1] = 0;
+		// its place in the group's line: to the side (left / right) and a bit behind (all from one side)
+		m_ChaseOffset = Vector(Math.RandomFloat(-7, 7), 0, Math.RandomFloat(0, 4));
 		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
 		if (m_Tactic != BotTactic.HIDE && !(m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE))
 		{
@@ -702,8 +712,6 @@ class BotBrain : Managed
 			set<Object> hits = new set<Object>();
 			bool hit = DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectView, 0.0);
 			if (!hit)
-				return true;
-			if (vector.Distance(contact, to) < 0.8)
 				return true;
 			bool own = false;
 			for (int i = 0; i < hits.Count(); i++)
@@ -820,6 +828,19 @@ class BotBrain : Managed
 				m_UnseenUp += dt;
 			else
 				m_UnseenUp = 0;
+			// pushing: after some seconds in a cover, forward to the next one (while the others cover him)
+			m_CoverFor += dt;
+			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 12 && !m_PeekUp && MovingMates() < 2)
+			{
+				m_CoverFor = 0;
+				m_PushAfter = Math.RandomFloat(5, 9);
+				vector nextAt;
+				if (FindAdvance(nextAt))
+				{
+					GoTo(nextAt, BotTactic.COVER);
+					return;
+				}
+			}
 			m_CoverCheckIn -= dt;
 			bool leave = m_UnseenUp > 4 || foeDist < 6;
 			if (!leave && m_CoverCheckIn <= 0)
@@ -872,7 +893,9 @@ class BotBrain : Managed
 		m_TacticIn = 6;
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
-		if (FindCover(false, place))
+		if (foeDist > 15 && MovingMates() < 2 && FindAdvance(place))
+			GoTo(place, BotTactic.COVER);         // pushing: the next cover on the way to the enemy
+		else if (FindCover(false, place))
 			GoTo(place, BotTactic.COVER);
 	}
 
@@ -889,6 +912,7 @@ class BotBrain : Managed
 
 	protected void Arrive(int tactic)
 	{
+		m_CoverFor = 0;
 		m_Rush = false;
 		m_Tactic = tactic;
 		m_Path.Clear();
@@ -1294,7 +1318,15 @@ class BotBrain : Managed
 		vector pos = m_Bot.GetPosition();
 		if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 12)
 			return m_LastSeenPos;
-		vector goal = m_LastSeenPos + m_ChaseOffset;
+		// the line stands across the way from the camp to the enemy
+		vector fwd = m_LastSeenPos - m_Home;
+		fwd[1] = 0;
+		if (fwd.Length() < 1)
+			fwd = m_LastSeenPos - pos;
+		fwd[1] = 0;
+		fwd.Normalize();
+		vector side = Vector(fwd[2], 0, -fwd[0]);
+		vector goal = m_LastSeenPos + side * m_ChaseOffset[0] - fwd * m_ChaseOffset[2];
 		goal[1] = GetGame().SurfaceY(goal[0], goal[2]);
 		return goal;
 	}
@@ -1398,7 +1430,7 @@ class BotBrain : Managed
 			int last;
 			if (s_CampFlashAt.Find(m_CampId, last) && now - last < 10000)
 				return;
-			if (ThrowFlash(foePos))
+			if (StartThrow(foePos))
 			{
 				s_CampFlashAt.Set(m_CampId, now);
 				m_FlashIn = srv.Global().FlashSeconds * Math.RandomFloat(0.8, 1.3);
@@ -1442,6 +1474,289 @@ class BotBrain : Managed
 		nade.ThrowPhysically(null, vel * mass, false);
 		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(nade.ActivateImmediate, 1800, false);
 		Print("[Bots] camp " + m_CampId + ": a flashbang thrown " + Math.Round(d) + " m");
+		return true;
+	}
+
+	// ---------------------------------------------------------------- pushing as a group
+
+	float m_CoverFor;
+	float m_PushAfter = 6;
+	float m_GroupIn;
+	float m_GroupAhead;
+
+	// camp mates running somewhere right now (only a couple move at once, the rest cover them)
+	protected int MovingMates()
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return 0;
+		array<PlayerBase> all = srv.AliveBots();
+		int n = 0;
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (mb && mb.m_CampId == m_CampId && mb.m_Tactic == BotTactic.MOVE)
+				n++;
+		}
+		return n;
+	}
+
+	// how many metres closer to the enemy this bot is than its fighting mates on average
+	protected float AheadOfGroup(vector pos)
+	{
+		if (m_GroupIn > GetGame().GetTickTime())
+			return m_GroupAhead;
+		m_GroupIn = GetGame().GetTickTime() + 1;
+		m_GroupAhead = 0;
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots() || !m_Target)
+			return 0;
+		array<PlayerBase> all = srv.AliveBots();
+		vector foePos = m_Target.GetPosition();
+		float sum = 0;
+		int n = 0;
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (!mb || mb.m_CampId != m_CampId || mb.m_Target != m_Target || mb.m_Role == BotsRoleId.SNIPER)
+				continue;
+			sum += BotsUtil.Dist2D(mate.GetPosition(), foePos);
+			n++;
+		}
+		if (n == 0)
+			return 0;
+		m_GroupAhead = sum / n - BotsUtil.Dist2D(pos, foePos);
+		return m_GroupAhead;
+	}
+
+	// the next cover forward: closer to the enemy by at least 4 m, hidden crouched, shooting standing
+	protected bool FindAdvance(out vector spot)
+	{
+		vector pos = m_Bot.GetPosition();
+		vector foePos = m_Target.GetPosition();
+		vector eye = FoeEye();
+		float foeDist = BotsUtil.Dist2D(pos, foePos);
+		vector toFoe = foePos - pos;
+		toFoe[1] = 0;
+		toFoe.Normalize();
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		bool found = false;
+		float best = -1000000;
+		array<float> radii = {6, 9, 13, 18};
+		foreach (float r : radii)
+		{
+			for (int k = 0; k < 14; k++)
+			{
+				float ang = k * 25.7 + Math.RandomFloat(-8, 8);
+				vector dir = Vector(ang, 0, 0).AnglesToVector();
+				dir[1] = 0;
+				dir.Normalize();
+				if (vector.Dot(dir, toFoe) < 0.35)
+					continue;                         // forward only
+				vector cand = pos + dir * r;
+				cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+				if (world)
+				{
+					vector onMesh;
+					if (!world.SampleNavmeshPosition(cand, 1.5, s_Filter, onMesh))
+						continue;
+					cand = onMesh;
+				}
+				float fd = BotsUtil.Dist2D(cand, foePos);
+				if (fd < 8 || fd > foeDist - 4)
+					continue;
+				if (SpotTaken(cand, 2.5))
+					continue;
+				if (!Blocks(eye, cand + Vector(0, 0.9, 0)))
+					continue;                         // no cover there
+				if (Blocks(eye, cand + Vector(0, 1.55, 0)))
+					continue;                         // no shot from there
+				float score = -fd - r * 0.5;
+				if (score > best)
+				{
+					best = score;
+					spot = cand;
+					found = true;
+				}
+			}
+		}
+		return found;
+	}
+
+	// ---------------------------------------------------------------- throwing a flashbang (with the animation)
+
+	int m_ThrowStage;
+	float m_ThrowFor;
+	vector m_ThrowAt;
+	EntityAI m_ThrowGun;
+	Grenade_Base m_ThrowNade;
+
+	// rifle to the back, a flashbang to the hand, the throw of the game, the rifle back.
+	// No free slot on the back: the old throw without the animation
+	protected bool StartThrow(vector at)
+	{
+		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE && !BotsAimCommand.Cast(m_Bot.GetCommand_Script()))
+			return false;
+		EntityAI gun = m_Bot.GetHumanInventory().GetEntityInHands();
+		if (!gun || !m_Bot.GetCommandModifier_Weapons())
+			return false;
+		BotsAimCommand aimCmd = BotsAimCommand.Cast(m_Bot.GetCommand_Script());
+		if (aimCmd)
+		{
+			aimCmd.m_Stop = true;
+			aimCmd.SetFlagFinished(true);
+		}
+		if (!m_Bot.ServerTakeEntityToInventory(FindInventoryLocationType.ATTACHMENT, gun))
+			return ThrowFlash(at);
+		m_ThrowGun = gun;
+		m_ThrowAt = at;
+		m_ThrowStage = 1;
+		m_ThrowFor = 0;
+		m_ThrowNade = null;
+		return true;
+	}
+
+	protected void ThrowStep(float dt, HumanInputController hic)
+	{
+		m_ThrowFor += dt;
+		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, false);
+		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, 0);
+		vector toAt = m_ThrowAt - m_Bot.GetPosition();
+		Aim(hic, dt, true, toAt.VectorToAngles()[0], false, 0);
+		HumanCommandWeapons hcw = m_Bot.GetCommandModifier_Weapons();
+		EntityAI inHands = m_Bot.GetHumanInventory().GetEntityInHands();
+
+		if (m_ThrowStage == 1)
+		{
+			// the rifle went to the back: the grenade to the hand, the pin out
+			if (m_ThrowFor < 0.4 || m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
+				return;
+			if (inHands)
+			{
+				if (m_ThrowFor > 3)
+					EndThrow();
+				return;
+			}
+			m_ThrowNade = Grenade_Base.Cast(m_Bot.GetHumanInventory().CreateInHands("FlashGrenade"));
+			if (!m_ThrowNade)
+			{
+				EndThrow();
+				return;
+			}
+			m_ThrowNade.Unpin();
+			m_ThrowStage = 2;
+			m_ThrowFor = 0;
+			return;
+		}
+		if (m_ThrowStage == 2)
+		{
+			// the throwing stance, turned to the spot
+			if (m_ThrowFor < 0.5)
+				return;
+			if (hcw)
+				hcw.SetThrowingMode(true);
+			if (m_ThrowFor < 1.0 || Math.AbsFloat(m_AimErrYaw) > 15)
+			{
+				if (m_ThrowFor < 3)
+					return;
+			}
+			if (hcw)
+				hcw.ThrowItem(1);
+			m_ThrowStage = 3;
+			m_ThrowFor = 0;
+			return;
+		}
+		if (m_ThrowStage == 3)
+		{
+			// the hand lets go (the animation event), or late anyway
+			bool leave = hcw && hcw.WasItemLeaveHandsEvent();
+			if (!leave && m_ThrowFor < 1.5)
+				return;
+			if (m_ThrowNade && inHands == m_ThrowNade)
+			{
+				int hand = m_Bot.GetBoneIndexByName("RightHand_Dummy");
+				vector start = EyePos() + Vector(0, 0.2, 0);
+				if (hand >= 0)
+					start = m_Bot.GetBonePositionWS(hand);
+				m_Bot.ServerDropEntity(m_ThrowNade);
+				GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(Launch, 30, false, m_ThrowNade, start, m_ThrowAt);
+				Print("[Bots] camp " + m_CampId + ": a flashbang thrown " + Math.Round(vector.Distance(start, m_ThrowAt)) + " m");
+			}
+			m_ThrowStage = 4;
+			m_ThrowFor = 0;
+			return;
+		}
+		if (m_ThrowStage == 4)
+		{
+			// the rest of the throw, then the rifle back to the hands
+			if (m_ThrowFor < 0.7)
+				return;
+			if (hcw && hcw.IsThrowingMode())
+				hcw.SetThrowingMode(false);
+			EndThrow();
+		}
+	}
+
+	protected void EndThrow()
+	{
+		HumanCommandWeapons hcw = m_Bot.GetCommandModifier_Weapons();
+		if (hcw && hcw.IsThrowingMode())
+			hcw.SetThrowingMode(false);
+		EntityAI inHands = m_Bot.GetHumanInventory().GetEntityInHands();
+		if (inHands && inHands == m_ThrowNade)
+			m_Bot.ServerDropEntity(inHands);       // something went wrong: the flashbang falls (and goes off)
+		if (m_ThrowGun && m_ThrowGun.GetHierarchyRoot() == m_Bot)
+			m_Bot.ServerTakeEntityToHands(m_ThrowGun);
+		m_ThrowStage = 0;
+		m_ThrowGun = null;
+		m_ThrowNade = null;
+		m_StanceIdx = -1;
+		m_RaiseHold = 0;
+	}
+
+	// the flashbang flies from the hand over an arc to the spot
+	protected void Launch(Grenade_Base nade, vector from, vector at)
+	{
+		if (!nade)
+			return;
+		vector vel;
+		if (!ArcVelocity(from, at, vel))
+			vel = (at - from).Normalized() * 8 + Vector(0, 4, 0);
+		nade.SetPosition(from);
+		float mass = GetGame().ConfigGetFloat("CfgVehicles FlashGrenade weight") / 1000;
+		if (mass <= 0)
+			mass = 0.35;
+		nade.ThrowPhysically(null, vel * mass, false);
+	}
+
+	protected bool ArcVelocity(vector from, vector at, out vector vel)
+	{
+		vector flat = at - from;
+		flat[1] = 0;
+		float d = flat.Length();
+		if (d < 1)
+			return false;
+		flat.Normalize();
+		float h = at[1] + 0.3 - from[1];
+		float ang = 35 * Math.DEG2RAD;
+		float den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
+		if (den <= 0.1)
+		{
+			ang = 55 * Math.DEG2RAD;
+			den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
+			if (den <= 0.1)
+				return false;
+		}
+		float v = Math.Sqrt(9.81 * d * d / den);
+		if (v > 25)
+			return false;
+		vel = flat * (v * Math.Cos(ang)) + Vector(0, v * Math.Sin(ang), 0);
 		return true;
 	}
 
