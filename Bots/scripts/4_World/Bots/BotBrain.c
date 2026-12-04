@@ -239,6 +239,62 @@ class BotBrain : Managed
 			m_BlockedFor = 0;
 		}
 		Reload(dt);
+		Diag(dt, raise, speed);
+	}
+
+	// a status line now and then (a bot that fights or has a player near), so the server log shows why
+	// a bot does not shoot: the state, the target, sees, raised... At most 80 lines a server run.
+	static int s_DiagLines;
+	float m_DiagIn = 3;
+
+	protected void Diag(float dt, bool raise, float speed)
+	{
+		m_DiagIn -= dt;
+		if (m_DiagIn > 0 || s_DiagLines >= 80)
+			return;
+		m_DiagIn = 4;
+		bool near = m_State == BotBrainState.COMBAT;
+		float nearest = -1;
+		array<Man> players = new array<Man>();
+		GetGame().GetPlayers(players);
+		foreach (Man man : players)
+		{
+			if (!man || !man.GetIdentity())
+				continue;
+			float pd = vector.Distance(m_Bot.GetPosition(), man.GetPosition());
+			if (nearest < 0 || pd < nearest)
+				nearest = pd;
+		}
+		if (nearest >= 0 && nearest < m_Aggro)
+			near = true;
+		if (!near)
+			return;
+		s_DiagLines++;
+		string tgt = "none";
+		float td = -1;
+		if (m_Target)
+		{
+			tgt = m_Target.GetType();
+			td = vector.Distance(m_Bot.GetPosition(), m_Target.GetPosition());
+		}
+		string wpnName = "nothing";
+		string chamber = "";
+		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
+		if (wpn)
+		{
+			wpnName = wpn.GetType();
+			int mi = wpn.GetCurrentMuzzle();
+			chamber = " chamberEmpty=" + B(wpn.IsChamberEmpty(mi)) + " firedOut=" + B(wpn.IsChamberFiredOut(mi)) + " jammed=" + B(wpn.IsJammed());
+		}
+		else if (m_Bot.GetHumanInventory().GetEntityInHands())
+		{
+			wpnName = m_Bot.GetHumanInventory().GetEntityInHands().GetType();
+		}
+		string line = "[Bots] diag camp " + m_CampId + " role " + m_Role + " state " + m_State + " nearestPlayer " + Math.Round(nearest) + "m aggro " + m_Aggro;
+		line += " target " + tgt + " " + Math.Round(td) + "m sees=" + B(m_Sees) + " wantRaise=" + B(raise) + " raised=" + B(m_Bot.IsRaised());
+		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
+		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn;
+		Print(line);
 	}
 
 	// no hunger, no thirst, never knocked out: they fight until killed. The psi field hurts the military,
@@ -523,6 +579,11 @@ class BotBrain : Managed
 		vector from = EyePos();
 		vector dir = vector.Direction(from, to).Normalized();
 		from = from + dir * 0.4;
+		// a player in a car: the ray hits the car, that is seeing him (the glass is no cover)
+		Object veh = null;
+		Human hum = Human.Cast(t);
+		if (hum && hum.GetCommand_Vehicle())
+			veh = hum.GetCommand_Vehicle().GetTransport();
 		for (int tries = 0; tries < 4; tries++)
 		{
 			vector contact;
@@ -540,7 +601,7 @@ class BotBrain : Managed
 				Object o = hits.Get(i);
 				if (!o)
 					continue;
-				if (o == t)
+				if (o == t || (veh && o == veh))
 					return true;
 				EntityAI e = EntityAI.Cast(o);
 				if (e && e.GetHierarchyRoot() == t)
