@@ -254,6 +254,12 @@ class BotsServer
 		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
 
 		PlayerBase bot = PlayerBase.Cast(GetGame().CreateObject(body, pos, false, true, true));
+		if (!bot && body != "SurvivorM_Mirek")
+		{
+			// a face class this server does not have: a default face instead of no bot
+			Print("[Bots] !!! no character class " + body + " (camp «" + camp.Name + "», faction list of faces): SurvivorM_Mirek used instead");
+			bot = PlayerBase.Cast(GetGame().CreateObject("SurvivorM_Mirek", pos, false, true, true));
+		}
 		if (!bot)
 		{
 			Print("[Bots] !!! cannot create a bot of class " + body + " (camp «" + camp.Name + "»): it must be a character class like SurvivorM_Mirek");

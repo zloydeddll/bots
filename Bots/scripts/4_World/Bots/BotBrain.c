@@ -281,8 +281,8 @@ class BotBrain : Managed
 
 		if (crouch)
 			raise = false;
-		ApplyStance(crouch);
-		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);
+		ApplyStance(crouch, raise, dt);
+		hic.OverrideRaise(HumanInputControllerOverrideType.ONE_FRAME, raise);
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
 		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, 0);
 
@@ -352,6 +352,7 @@ class BotBrain : Managed
 		string line = "[Bots] diag camp " + m_CampId + " role " + m_Role + " state " + m_State + " nearestPlayer " + Math.Round(nearest) + "m aggro " + m_Aggro;
 		line += " target " + tgt + " " + Math.Round(td) + "m sees=" + B(m_Sees) + " wantRaise=" + B(raise) + " raised=" + B(m_Bot.IsRaised());
 		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
+		line += " moveCmd=" + B(m_Bot.GetCommand_Move() != null) + " stance " + m_StanceIdx;
 		line += " tactic " + m_Tactic + " crouched=" + B(m_Crouched) + " hp " + Math.Round(m_Bot.GetHealth("", "Health"));
 		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn;
 		Print(line);
@@ -458,11 +459,17 @@ class BotBrain : Managed
 		}
 		if (srv && g && g.FightEachOther)
 		{
-			foreach (PlayerBase other : srv.AliveBots())
+			array<PlayerBase> alive = srv.AliveBots();
+			int aliveCount = 0;
+			if (alive)
+				aliveCount = alive.Count();
+			for (int ai = 0; ai < aliveCount; ai++)
 			{
-				if (!other || other == m_Bot || !other.Bots_GetBrain())
+				PlayerBase other = alive.Get(ai);
+				if (!other || other == m_Bot || !other.IsAlive())
 					continue;
-				if (other.Bots_GetBrain().m_Faction == m_Faction)
+				BotBrain otherBrain = other.Bots_GetBrain();
+				if (!otherBrain || otherBrain.m_Faction == m_Faction)
 					continue;
 				float od = vector.Distance(m_Bot.GetPosition(), other.GetPosition());
 				if (od > m_Aggro || od >= bestDist)
@@ -837,22 +844,35 @@ class BotBrain : Managed
 		m_HideFor = Math.RandomFloat(15, 25);
 	}
 
-	// crouched behind cover / standing up
-	protected void ApplyStance(bool crouch)
+	// stance through the movement command: crouched / standing, weapon raised / down. The raise input alone
+	// did not raise the weapon of the bots (the log showed wantRaise=yes raised=no), so the stance is forced
+	// (the vanilla melee code raises the weapon the same way)
+	int m_StanceIdx = -1;
+	float m_StanceAgain;
+
+	protected void ApplyStance(bool crouch, bool raise, float dt)
 	{
-		HumanCommandMove cm = m_Bot.GetCommand_Move();
-		if (!cm || crouch == m_Crouched)
-			return;
 		m_Crouched = crouch;
-		if (crouch)
+		HumanCommandMove cm = m_Bot.GetCommand_Move();
+		if (!cm)
 		{
-			cm.ForceStance(DayZPlayerConstants.STANCEIDX_CROUCH);
+			m_StanceIdx = -1;
+			return;
 		}
-		else
-		{
-			cm.ForceStance(-1);
-			cm.ForceStanceUp(DayZPlayerConstants.STANCEIDX_ERECT);
-		}
+		int want = DayZPlayerConstants.STANCEIDX_ERECT;
+		if (crouch && raise)
+			want = DayZPlayerConstants.STANCEIDX_RAISEDCROUCH;
+		else if (crouch)
+			want = DayZPlayerConstants.STANCEIDX_CROUCH;
+		else if (raise)
+			want = DayZPlayerConstants.STANCEIDX_RAISEDERECT;
+		m_StanceAgain -= dt;
+		bool wrong = m_Bot.IsRaised() != raise;
+		if (want == m_StanceIdx && !(wrong && m_StanceAgain <= 0))
+			return;
+		m_StanceIdx = want;
+		m_StanceAgain = 0.7;
+		cm.ForceStance(want);
 	}
 
 	// where the enemy looks from
@@ -984,9 +1004,14 @@ class BotBrain : Managed
 		BotsServer srv = BotsServer.Get();
 		if (srv)
 		{
-			foreach (PlayerBase mate : srv.AliveBots())
+			array<PlayerBase> mates_all = srv.AliveBots();
+			int matesCount = 0;
+			if (mates_all)
+				matesCount = mates_all.Count();
+			for (int mi2 = 0; mi2 < matesCount; mi2++)
 			{
-				if (!mate || mate == m_Bot)
+				PlayerBase mate = mates_all.Get(mi2);
+				if (!mate || mate == m_Bot || !mate.IsAlive())
 					continue;
 				BotBrain mb = mate.Bots_GetBrain();
 				if (!mb || mb.m_CampId != m_CampId || mb.m_Role == BotsRoleId.SNIPER)

@@ -195,7 +195,7 @@ class BotsDefaults
 		BotsFaction f = new BotsFaction();
 		f.Id = id;
 		f.Name = FactionName(id);
-		f.Bodies = "SurvivorM_Mirek, SurvivorM_Boris, SurvivorM_Denis, SurvivorM_Peter, SurvivorM_Oliver, SurvivorM_Kirill";
+		f.Bodies = "SurvivorM_Mirek, SurvivorM_Boris, SurvivorM_Denis, SurvivorM_Peter, SurvivorM_Oliver";
 		if (id == BotsFactionId.MONOLITH)
 		{
 			f.Roles.Insert(new BotsRole("Стрелок", "M4A1", "M4_OEBttstck, M4_PlasticHndgrd, M68Optic", "Mag_STANAG_30Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet", 150, 0.6));
