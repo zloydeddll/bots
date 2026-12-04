@@ -378,7 +378,14 @@ class BotBrain : Managed
 
 	protected vector AimPoint(EntityAI t)
 	{
-		int spine = t.GetBoneIndexByName("Spine3");
+		// bones are known by characters and creatures (zombies), not by every entity
+		int spine = -1;
+		Human human = Human.Cast(t);
+		DayZCreature creature = DayZCreature.Cast(t);
+		if (human)
+			spine = human.GetBoneIndexByName("Spine3");
+		else if (creature)
+			spine = creature.GetBoneIndexByName("Spine3");
 		if (spine >= 0)
 			return t.GetBonePositionWS(spine);
 		return t.GetPosition() + Vector(0, 1.2, 0);
