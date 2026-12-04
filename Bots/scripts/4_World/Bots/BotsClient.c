@@ -25,15 +25,22 @@ class BotsClient
 		ItemBase suppressor = wpn.GetAttachedSuppressor();
 		array<string> sets = new array<string>();
 		string found = ShotSounds(wpn, mi, suppressor != null, sets);
+		// SEffectManager.PlaySoundOnObject cannot build weapon shot sounds ("m_SoundObject is null"):
+		// they need the sound variables of the place, so the sound is built like the game builds a shot
 		int played = 0;
 		foreach (string soundSet : sets)
 		{
-			EffectSound snd = SEffectManager.PlaySoundOnObject(soundSet, wpn);
-			if (snd)
-			{
-				snd.SetAutodestroy(true);
+			SoundParams soundParams = new SoundParams(soundSet);
+			if (!soundParams.IsValid())
+				continue;
+			SoundObjectBuilder builder = new SoundObjectBuilder(soundParams);
+			builder.AddEnvSoundVariables(bot.GetPosition());
+			SoundObject soundObject = builder.BuildSoundObject();
+			if (!soundObject)
+				continue;
+			soundObject.SetKind(WaveKind.WAVEEFFECTEX);
+			if (bot.PlaySound(soundObject, builder))
 				played++;
-			}
 		}
 		ShotReport(wpn.GetType() + ": sounds from " + found + " " + sets.Count() + ", playing " + played + ", ammo " + ammo);
 		ItemBase.PlayFireParticles(wpn, mi, ammo, wpn, suppressor, "CfgWeapons");

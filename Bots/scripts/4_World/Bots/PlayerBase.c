@@ -27,10 +27,20 @@ modded class PlayerBase
 		return m_BotsFaction > 0;
 	}
 
+	// client log: what a bot does on the screen of a player (the first lines only)
+	static int s_BotsViewReports;
+	protected int m_BotsLastCmd = -100;
+
 	override void CommandHandler(float pDt, int pCurrentCommandID, bool pCurrentCommandFinished)
 	{
 		if (m_BotsBrain && GetGame().IsServer())
 			m_BotsBrain.Update(pDt);
+		else if (m_BotsFaction > 0 && !GetGame().IsDedicatedServer() && pCurrentCommandID != m_BotsLastCmd && s_BotsViewReports < 30)
+		{
+			s_BotsViewReports++;
+			Print("[Bots] on the screen: bot " + GetID() + " command " + m_BotsLastCmd + " -> " + pCurrentCommandID + " raised=" + IsRaised());
+		}
+		m_BotsLastCmd = pCurrentCommandID;
 		super.CommandHandler(pDt, pCurrentCommandID, pCurrentCommandFinished);
 	}
 

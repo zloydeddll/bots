@@ -289,7 +289,9 @@ class BotBrain : Managed
 		else
 			m_RaiseHold -= dt;
 		raise = m_RaiseHold > 0 && HasGun();
-		ApplyStance(crouch, raise, dt);
+		bool aimPose = AimPose(raise && speed == 0 && !walking, crouch, dt);
+		if (!aimPose)
+			ApplyStance(crouch, raise, dt);   // the aim command holds the pose itself
 		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);   // held, not a click
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
 		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, 0);
@@ -360,7 +362,7 @@ class BotBrain : Managed
 		string line = "[Bots] diag camp " + m_CampId + " role " + m_Role + " state " + m_State + " nearestPlayer " + Math.Round(nearest) + "m aggro " + m_Aggro;
 		line += " target " + tgt + " " + Math.Round(td) + "m sees=" + B(m_Sees) + " wantRaise=" + B(raise) + " raised=" + B(m_Bot.IsRaised());
 		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
-		line += " moveCmd=" + B(m_Bot.GetCommand_Move() != null) + " stance " + m_StanceIdx;
+		line += " moveCmd=" + B(m_Bot.GetCommand_Move() != null) + " aimCmd=" + B(BotsAimCommand.Cast(m_Bot.GetCommand_Script()) != null) + " stance " + m_StanceIdx;
 		line += " tactic " + m_Tactic + " crouched=" + B(m_Crouched) + " hp " + Math.Round(m_Bot.GetHealth("", "Health"));
 		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn;
 		Print(line);
@@ -856,6 +858,51 @@ class BotBrain : Managed
 	// did not raise the weapon of the bots (the log showed wantRaise=yes raised=no), so the stance is forced
 	// (the vanilla melee code raises the weapon the same way)
 	int m_StanceIdx = -1;
+	float m_AimPoseIn;
+	float m_AimPoseWait;
+
+	// the weapon up while standing still: our own aim command (BotsAimCommand), the game's movement otherwise.
+	// true while the aim command runs
+	protected bool AimPose(bool want, bool crouch, float dt)
+	{
+		m_AimPoseWait -= dt;
+		BotsAimCommand aimCmd = BotsAimCommand.Cast(m_Bot.GetCommand_Script());
+		if (aimCmd && aimCmd.m_Stop)
+			return false;                                  // ending: the game starts its movement again
+		if (!want)
+		{
+			m_AimPoseIn = 0;
+			if (aimCmd)
+			{
+				aimCmd.m_Stop = true;
+				aimCmd.SetFlagFinished(true);
+				m_AimPoseWait = 0.4;
+				m_StanceIdx = -1;
+			}
+			return false;
+		}
+		if (aimCmd)
+		{
+			aimCmd.m_Crouch = crouch;
+			m_Crouched = crouch;
+			return true;
+		}
+		// start it only from the usual movement, after standing still for a moment (no flicker)
+		m_AimPoseIn += dt;
+		if (m_AimPoseIn < 0.3 || m_AimPoseWait > 0)
+			return false;
+		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
+			return false;
+		HumanCommandMove cm = m_Bot.GetCommand_Move();
+		if (cm && cm.IsChangingStance())
+			return false;
+		BotsAimCommand started = BotsAimCommand.Cast(m_Bot.StartCommand_ScriptInst(BotsAimCommand));
+		if (!started)
+			return false;
+		started.m_Crouch = crouch;
+		m_Crouched = crouch;
+		return true;
+	}
 
 	protected bool HasGun()
 	{
