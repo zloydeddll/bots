@@ -253,13 +253,36 @@ class BotBrain : Managed
 		#ifdef PSIZONE
 		if (m_Faction != BotsFactionId.MONOLITH)
 		{
-			float psi = PsiZoneApi.StrengthAt(m_Bot.GetPosition());
+			float psi = PsiAt(m_Bot.GetPosition());
 			BotsServer psiSrv = BotsServer.Get();
 			if (psi > 0 && psiSrv && psiSrv.Global().PsiDamage > 0)
 				m_Bot.AddHealth("", "Health", -psiSrv.Global().PsiDamage * psi);
 		}
 		#endif
 	}
+
+	#ifdef PSIZONE
+	// the psi strength at a point, read straight from the zones (works with any Psi Zone version)
+	protected float PsiAt(vector pos)
+	{
+		if (!PsiZoneApi.IsRunning())
+			return 0;
+		PsiZone_Server psz = PsiZone_Server.Get();
+		float pzNow = psz.Now();
+		float pzEdge = psz.GetSettings().EdgeFade;
+		float best = 0;
+		foreach (PsiZoneData pz : psz.GetZones())
+		{
+			float field = pz.FieldAt(pos, pzNow, pzEdge);
+			if (field <= 0)
+				continue;
+			float st = field * pz.Strength;
+			if (st > best)
+				best = st;
+		}
+		return best;
+	}
+	#endif
 
 	// ---------------------------------------------------------------- looking around
 
