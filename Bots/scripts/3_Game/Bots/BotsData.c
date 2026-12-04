@@ -28,8 +28,7 @@ class BotsRoleId
 {
 	static const int RIFLEMAN = 0;
 	static const int SNIPER = 1;
-	static const int GRENADIER = 2;
-	static const int COUNT = 3;
+	static const int COUNT = 2;          // (the grenadier, role 2, was removed: too strong)
 };
 
 // what one kind of fighter of a faction carries. Lists: comma or new line between items;
@@ -83,7 +82,7 @@ class BotsCamp
 	float Aggro = 70;            // a player closer than this is attacked (the snipers watch farther)
 	int Riflemen = 4;
 	int Snipers = 1;
-	int Grenadiers = 1;
+	int Grenadiers;              // not used any more (the grenadiers were removed); kept so old files load
 	int RespawnMinutes = 20;     // a killed bot comes back after this time (when no player is near)
 	bool Enabled = true;
 
@@ -91,8 +90,6 @@ class BotsCamp
 	{
 		if (role == BotsRoleId.SNIPER)
 			return Snipers;
-		if (role == BotsRoleId.GRENADIER)
-			return Grenadiers;
 		return Riflemen;
 	}
 };
@@ -166,6 +163,7 @@ class BotsConfig
 		}
 		foreach (BotsCamp c : Camps)
 		{
+			c.Grenadiers = 0;
 			if (c.Id >= NextCampId)
 				NextCampId = c.Id + 1;
 		}
@@ -185,8 +183,6 @@ class BotsDefaults
 	{
 		if (role == BotsRoleId.SNIPER)
 			return "Снайпер";
-		if (role == BotsRoleId.GRENADIER)
-			return "Гранатомётчик";
 		return "Стрелок";
 	}
 
@@ -200,13 +196,11 @@ class BotsDefaults
 		{
 			f.Roles.Insert(new BotsRole("Стрелок", "M4A1", "M4_OEBttstck, M4_PlasticHndgrd, M68Optic", "Mag_STANAG_30Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet", 150, 0.6));
 			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, GhillieHood_Woodland", 350, 0.7));
-			f.Roles.Insert(new BotsRole("Гранатомётчик", "M79", "", "Ammo_40mm_Explosive", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, GorkaHelmet", 120, 0.5));
 		}
 		else
 		{
 			f.Roles.Insert(new BotsRole("Стрелок", "AKM", "AK_WoodBttstck, AK_WoodHndgrd", "Mag_AKM_30Rnd", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, BallisticHelmet_Green, PlateCarrierVest, TacticalGloves_Green", 150, 0.6));
 			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, GhillieHood_Woodland, TacticalGloves_Green", 350, 0.7));
-			f.Roles.Insert(new BotsRole("Гранатомётчик", "M79", "", "Ammo_40mm_Explosive", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, Mich2001Helmet, PlateCarrierVest", 120, 0.5));
 		}
 		return f;
 	}

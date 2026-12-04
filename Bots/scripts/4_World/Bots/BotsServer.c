@@ -185,7 +185,7 @@ class BotsServer
 		BotsCampState st;
 		if (m_States.Find(camp.Id, st))
 		{
-			if (st.Slots.Count() == camp.Riflemen + camp.Snipers + camp.Grenadiers)
+			if (st.Slots.Count() == camp.Riflemen + camp.Snipers)
 				return st;
 			Deactivate(st);
 		}
@@ -494,7 +494,7 @@ class BotsServer
 		camp.Aggro = Math.Clamp(camp.Aggro, 5, 500);
 		camp.Riflemen = BotsUtil.ClampInt(camp.Riflemen, 0, 30);
 		camp.Snipers = BotsUtil.ClampInt(camp.Snipers, 0, 30);
-		camp.Grenadiers = BotsUtil.ClampInt(camp.Grenadiers, 0, 30);
+		camp.Grenadiers = 0;
 		camp.RespawnMinutes = BotsUtil.ClampInt(camp.RespawnMinutes, 1, 1440);
 		if (camp.Name == "")
 			camp.Name = BotsDefaults.FactionName(camp.Faction);

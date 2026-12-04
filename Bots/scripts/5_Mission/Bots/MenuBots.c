@@ -44,7 +44,6 @@ class MenuBots extends AdminHudSubMenu
 	protected ButtonWidget m_BtnFaction;
 	protected EditBoxWidget m_EdRiflemen;
 	protected EditBoxWidget m_EdSnipers;
-	protected EditBoxWidget m_EdGrenadiers;
 	protected EditBoxWidget m_EdRadius;
 	protected EditBoxWidget m_EdAggro;
 	protected EditBoxWidget m_EdRespawn;
@@ -65,7 +64,6 @@ class MenuBots extends AdminHudSubMenu
 	protected ButtonWidget m_BtnGearFaction;
 	protected ButtonWidget m_BtnRole0;
 	protected ButtonWidget m_BtnRole1;
-	protected ButtonWidget m_BtnRole2;
 	protected EditBoxWidget m_EdBodies;
 	protected EditBoxWidget m_EdWeapon;
 	protected EditBoxWidget m_EdAtts;
@@ -331,7 +329,6 @@ class MenuBots extends AdminHudSubMenu
 		m_BtnFaction = null;
 		m_EdRiflemen = null;
 		m_EdSnipers = null;
-		m_EdGrenadiers = null;
 		m_EdRadius = null;
 		m_EdAggro = null;
 		m_EdRespawn = null;
@@ -342,7 +339,6 @@ class MenuBots extends AdminHudSubMenu
 		m_BtnGearFaction = null;
 		m_BtnRole0 = null;
 		m_BtnRole1 = null;
-		m_BtnRole2 = null;
 		m_EdBodies = null;
 		m_EdWeapon = null;
 		m_EdAtts = null;
@@ -387,14 +383,12 @@ class MenuBots extends AdminHudSubMenu
 		m_EdRiflemen = MkEdit(ex, 0.19, 0.1, 0.05);
 		MkLabel(true, "Снайперов", x, 0.25, lw, 0.05);
 		m_EdSnipers = MkEdit(ex, 0.25, 0.1, 0.05);
-		MkLabel(true, "Гранатомётчиков", x, 0.31, lw, 0.05);
-		m_EdGrenadiers = MkEdit(ex, 0.31, 0.1, 0.05);
-		MkLabel(true, "Радиус патруля, м", x, 0.37, lw, 0.05);
-		m_EdRadius = MkEdit(ex, 0.37, 0.1, 0.05);
-		MkLabel(true, "Нападают ближе, м", x, 0.43, lw, 0.05);
-		m_EdAggro = MkEdit(ex, 0.43, 0.1, 0.05);
-		MkLabel(true, "Возрождение, мин", x, 0.49, lw, 0.05);
-		m_EdRespawn = MkEdit(ex, 0.49, 0.1, 0.05);
+		MkLabel(true, "Радиус патруля, м", x, 0.31, lw, 0.05);
+		m_EdRadius = MkEdit(ex, 0.31, 0.1, 0.05);
+		MkLabel(true, "Нападают ближе, м", x, 0.37, lw, 0.05);
+		m_EdAggro = MkEdit(ex, 0.37, 0.1, 0.05);
+		MkLabel(true, "Возрождение, мин", x, 0.43, lw, 0.05);
+		m_EdRespawn = MkEdit(ex, 0.43, 0.1, 0.05);
 		m_BtnEnabled = MkButton(true, "", x, 0.56, 0.285, 0.05);
 		m_BtnHere = MkButton(true, "", x + 0.295, 0.56, 0.285, 0.05);
 		m_PosLabel = MkLabel(true, "", x, 0.62, 0.58, 0.04);
@@ -407,9 +401,8 @@ class MenuBots extends AdminHudSubMenu
 	protected void BuildGear()
 	{
 		m_BtnGearFaction = MkButton(true, "", 0.0, 0.07, 0.3, 0.05);
-		m_BtnRole0 = MkButton(true, BotsDefaults.RoleName(0), 0.32, 0.07, 0.22, 0.05);
-		m_BtnRole1 = MkButton(true, BotsDefaults.RoleName(1), 0.55, 0.07, 0.22, 0.05);
-		m_BtnRole2 = MkButton(true, BotsDefaults.RoleName(2), 0.78, 0.07, 0.22, 0.05);
+		m_BtnRole0 = MkButton(true, BotsDefaults.RoleName(0), 0.32, 0.07, 0.33, 0.05);
+		m_BtnRole1 = MkButton(true, BotsDefaults.RoleName(1), 0.67, 0.07, 0.33, 0.05);
 
 		float lw = 0.18;
 		float ex = lw;
@@ -484,7 +477,7 @@ class MenuBots extends AdminHudSubMenu
 		int sel = -1;
 		foreach (BotsCamp c : Cfg().Camps)
 		{
-			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers + "/" + c.Grenadiers;
+			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers;
 			if (!c.Enabled)
 				row += "  ·  выкл";
 			int r = m_CampList.AddItem(row, null, 0);
@@ -523,7 +516,6 @@ class MenuBots extends AdminHudSubMenu
 		m_EdFaction = c.Faction;
 		Put(m_EdRiflemen, c.Riflemen.ToString());
 		Put(m_EdSnipers, c.Snipers.ToString());
-		Put(m_EdGrenadiers, c.Grenadiers.ToString());
 		Put(m_EdRadius, Num(c.Radius));
 		Put(m_EdAggro, Num(c.Aggro));
 		Put(m_EdRespawn, c.RespawnMinutes.ToString());
@@ -562,7 +554,6 @@ class MenuBots extends AdminHudSubMenu
 		c.Faction = m_EdFaction;
 		c.Riflemen = IntOf(m_EdRiflemen, 4);
 		c.Snipers = IntOf(m_EdSnipers, 1);
-		c.Grenadiers = IntOf(m_EdGrenadiers, 1);
 		c.Radius = FloatOf(m_EdRadius, 35);
 		c.Aggro = FloatOf(m_EdAggro, 70);
 		c.RespawnMinutes = IntOf(m_EdRespawn, 20);
@@ -620,7 +611,6 @@ class MenuBots extends AdminHudSubMenu
 		SetText(m_BtnGearFaction, "Фракция: " + facName + "  >");
 		SetText(m_BtnRole0, RoleTitle(0));
 		SetText(m_BtnRole1, RoleTitle(1));
-		SetText(m_BtnRole2, RoleTitle(2));
 		if (!m_FacDraft)
 		{
 			Put(m_EdBodies, "");
@@ -894,7 +884,6 @@ class MenuBots extends AdminHudSubMenu
 		}
 		if (w == m_BtnRole0) { PickRole(0); return true; }
 		if (w == m_BtnRole1) { PickRole(1); return true; }
-		if (w == m_BtnRole2) { PickRole(2); return true; }
 		if (w == m_BtnGearReset)
 		{
 			MakeDraft();

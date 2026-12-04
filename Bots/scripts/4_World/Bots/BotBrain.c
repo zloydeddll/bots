@@ -282,7 +282,7 @@ class BotBrain : Managed
 		if (crouch)
 			raise = false;
 		ApplyStance(crouch, raise, dt);
-		hic.OverrideRaise(HumanInputControllerOverrideType.ONE_FRAME, raise);
+		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);   // held, not a click
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
 		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, 0);
 
@@ -866,12 +866,14 @@ class BotBrain : Managed
 			want = DayZPlayerConstants.STANCEIDX_CROUCH;
 		else if (raise)
 			want = DayZPlayerConstants.STANCEIDX_RAISEDERECT;
+		// the game drops the raised weapon of a bot at once: as soon as it is down while it should be up,
+		// the stance is forced again (a short pause so the raise animation is not restarted every frame)
 		m_StanceAgain -= dt;
 		bool wrong = m_Bot.IsRaised() != raise;
 		if (want == m_StanceIdx && !(wrong && m_StanceAgain <= 0))
 			return;
 		m_StanceIdx = want;
-		m_StanceAgain = 0.7;
+		m_StanceAgain = 0.15;
 		cm.ForceStance(want);
 	}
 
@@ -1337,8 +1339,6 @@ class BotBrain : Managed
 		float dist = 0;
 		if (m_Target)
 			dist = vector.Distance(m_Bot.GetPosition(), m_Target.GetPosition());
-		if (m_Role == BotsRoleId.GRENADIER && dist < 20)
-			return;                               // too close for a grenade
 		bool aimed = Math.AbsFloat(m_AimErrYaw) < 5 && Math.AbsFloat(m_AimErrPitch) < 5;
 		if (!aimed && m_AimingFor < 2.0)
 			return;
@@ -1363,7 +1363,7 @@ class BotBrain : Managed
 			// the vanilla check says no (weapon not raised yet, lifted at a wall, inventory busy...): after a while
 			// pull the trigger anyway when the gun is up, and say once why it was refused
 			m_BlockedFor += dt;
-			if (m_BlockedFor < 1.5)
+			if (m_BlockedFor < 0.3)
 				return;
 			ReportBlocked(wpn);
 			if (!m_Bot.IsRaised() || wpn.IsCoolDown())
@@ -1375,11 +1375,6 @@ class BotBrain : Managed
 		if (m_Role == BotsRoleId.SNIPER)
 		{
 			m_FireIn = Math.RandomFloat(2.5, 4.5);
-			return;
-		}
-		if (m_Role == BotsRoleId.GRENADIER)
-		{
-			m_FireIn = Math.RandomFloat(4, 7);
 			return;
 		}
 		if (m_BurstLeft <= 0)
