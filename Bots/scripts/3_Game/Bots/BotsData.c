@@ -1,0 +1,311 @@
+// Shared data of the Bots mod: faction camps guarded by bots, the loadouts of the factions, the network messages.
+
+const int BOTS_RPC = 77177201;
+
+class BotsMsg
+{
+	// client -> server (the VPP window)
+	static const int REQUEST = 1;        // send me the settings
+	static const int SAVE_CAMP = 2;      // json of a BotsCamp (Id 0 = new); I1 = 1: the camp is where I stand
+	static const int DELETE_CAMP = 3;    // camp id
+	static const int SAVE_FACTION = 4;   // json of a BotsFaction
+	static const int RESPAWN_CAMP = 5;   // camp id: all its bots again, now
+	static const int TELEPORT = 6;       // camp id: put me next to it
+	static const int SAVE_GLOBAL = 7;    // json of BotsGlobal
+	// server -> client
+	static const int DATA = 20;          // the settings (json in chunks)
+	static const int MSG = 21;           // a line for the status of the window
+};
+
+class BotsFactionId
+{
+	static const int MILITARY = 0;
+	static const int MONOLITH = 1;
+	static const int COUNT = 2;
+};
+
+class BotsRoleId
+{
+	static const int RIFLEMAN = 0;
+	static const int SNIPER = 1;
+	static const int GRENADIER = 2;
+	static const int COUNT = 3;
+};
+
+// what one kind of fighter of a faction carries. Lists: comma or new line between items;
+// «a|b|c» in one place = one of them at random (different looks for every bot)
+class BotsRole
+{
+	string Name;
+	string Weapon;               // in the hands, e.g. AKM (several with | = random)
+	string Attachments;          // on the weapon: stock, handguard, optics...
+	string Ammo;                 // magazine of the weapon (empty = any that fits), e.g. Mag_AKM_30Rnd, Ammo_40mm_Explosive
+	string Gear;                 // clothes and everything else (put on / into the inventory)
+	float Range = 150;           // shoots at a player up to this distance (m)
+	float Accuracy = 0.6;        // 0..1: 1 = every shot at the chest
+	float Health = 100;          // 100 = like a player; more = harder to kill
+
+	void BotsRole(string name = "", string weapon = "", string attachments = "", string ammo = "", string gear = "", float range = 150, float accuracy = 0.6)
+	{
+		Name = name;
+		Weapon = weapon;
+		Attachments = attachments;
+		Ammo = ammo;
+		Gear = gear;
+		Range = range;
+		Accuracy = accuracy;
+	}
+};
+
+class BotsFaction
+{
+	int Id;
+	string Name;
+	string Bodies;               // character classes (faces), one at random: SurvivorM_Mirek, SurvivorM_Boris...
+	ref array<ref BotsRole> Roles = new array<ref BotsRole>();
+
+	BotsRole Role(int role)
+	{
+		if (role < 0 || role >= Roles.Count())
+			return null;
+		return Roles[role];
+	}
+};
+
+// a camp: the bots of one faction live there for good (killed ones come back after a while)
+class BotsCamp
+{
+	int Id;
+	string Name;
+	int Faction;                 // BotsFactionId
+	vector Pos;
+	float Radius = 35;           // they walk around within this distance from the centre
+	float Aggro = 70;            // a player closer than this is attacked (the snipers watch farther)
+	int Riflemen = 4;
+	int Snipers = 1;
+	int Grenadiers = 1;
+	int RespawnMinutes = 20;     // a killed bot comes back after this time (when no player is near)
+	bool Enabled = true;
+
+	int Count(int role)
+	{
+		if (role == BotsRoleId.SNIPER)
+			return Snipers;
+		if (role == BotsRoleId.GRENADIER)
+			return Grenadiers;
+		return Riflemen;
+	}
+};
+
+class BotsGlobal
+{
+	float SpawnDistance = 700;   // the bots of a camp appear when a player is closer than this
+	float DespawnDistance = 900; // and vanish (alive ones) when every player is farther
+	int CorpseMinutes = 20;      // bodies of killed bots are removed after this time
+	float ForgetDistance = 1.6;  // a target farther than Aggro * this (and Range) is given up
+	bool FightEachOther = true;  // military and Monolith shoot each other when they meet
+};
+
+class BotsConfig
+{
+	int Version = 1;
+	int NextCampId = 1;
+	ref BotsGlobal Global = new BotsGlobal();
+	ref array<ref BotsFaction> Factions = new array<ref BotsFaction>();
+	ref array<ref BotsCamp> Camps = new array<ref BotsCamp>();
+
+	BotsFaction Faction(int id)
+	{
+		foreach (BotsFaction f : Factions)
+		{
+			if (f.Id == id)
+				return f;
+		}
+		return null;
+	}
+
+	BotsCamp Camp(int id)
+	{
+		foreach (BotsCamp c : Camps)
+		{
+			if (c.Id == id)
+				return c;
+		}
+		return null;
+	}
+
+	// missing factions / roles get the default loadouts (a new file, an old file)
+	void Complete()
+	{
+		if (!Global)
+			Global = new BotsGlobal();
+		if (!Factions)
+			Factions = new array<ref BotsFaction>();
+		if (!Camps)
+			Camps = new array<ref BotsCamp>();
+		for (int id = 0; id < BotsFactionId.COUNT; id++)
+		{
+			BotsFaction def = BotsDefaults.MakeFaction(id);
+			BotsFaction f = Faction(id);
+			if (!f)
+			{
+				Factions.Insert(def);
+				continue;
+			}
+			if (!f.Roles)
+				f.Roles = new array<ref BotsRole>();
+			for (int r = f.Roles.Count(); r < BotsRoleId.COUNT; r++)
+				f.Roles.Insert(def.Roles[r]);
+			if (f.Name == "")
+				f.Name = def.Name;
+			if (f.Bodies == "")
+				f.Bodies = def.Bodies;
+		}
+		foreach (BotsCamp c : Camps)
+		{
+			if (c.Id >= NextCampId)
+				NextCampId = c.Id + 1;
+		}
+	}
+};
+
+class BotsDefaults
+{
+	static string FactionName(int id)
+	{
+		if (id == BotsFactionId.MONOLITH)
+			return "Монолит";
+		return "Военные";
+	}
+
+	static string RoleName(int role)
+	{
+		if (role == BotsRoleId.SNIPER)
+			return "Снайпер";
+		if (role == BotsRoleId.GRENADIER)
+			return "Гранатомётчик";
+		return "Стрелок";
+	}
+
+	static BotsFaction MakeFaction(int id)
+	{
+		BotsFaction f = new BotsFaction();
+		f.Id = id;
+		f.Name = FactionName(id);
+		f.Bodies = "SurvivorM_Mirek, SurvivorM_Boris, SurvivorM_Denis, SurvivorM_Peter, SurvivorM_Oliver, SurvivorM_Kirill";
+		if (id == BotsFactionId.MONOLITH)
+		{
+			f.Roles.Insert(new BotsRole("Стрелок", "M4A1", "M4_OEBttstck, M4_PlasticHndgrd, M68Optic", "Mag_STANAG_30Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet", 150, 0.6));
+			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, GhillieHood_Woodland", 350, 0.7));
+			f.Roles.Insert(new BotsRole("Гранатомётчик", "M79", "", "Ammo_40mm_Explosive", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, GorkaHelmet", 120, 0.5));
+		}
+		else
+		{
+			f.Roles.Insert(new BotsRole("Стрелок", "AKM", "AK_WoodBttstck, AK_WoodHndgrd", "Mag_AKM_30Rnd", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, BallisticHelmet_Green, PlateCarrierVest, TacticalGloves_Green", 150, 0.6));
+			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, GhillieHood_Woodland, TacticalGloves_Green", 350, 0.7));
+			f.Roles.Insert(new BotsRole("Гранатомётчик", "M79", "", "Ammo_40mm_Explosive", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, Mich2001Helmet, PlateCarrierVest", 120, 0.5));
+		}
+		return f;
+	}
+};
+
+class BotsUtil
+{
+	// «a, b|c\n d» -> [a, b|c, d]
+	static array<string> List(string text)
+	{
+		array<string> result = new array<string>();
+		string norm = text;
+		norm.Replace("\n", ",");
+		norm.Replace(";", ",");
+		array<string> parts = new array<string>();
+		norm.Split(",", parts);
+		foreach (string part : parts)
+		{
+			string item = part.Trim();
+			if (item != "")
+				result.Insert(item);
+		}
+		return result;
+	}
+
+	// «a|b|c» -> one of them
+	static string Pick(string item)
+	{
+		array<string> opts = new array<string>();
+		item.Split("|", opts);
+		array<string> clean = new array<string>();
+		foreach (string o : opts)
+		{
+			string t = o.Trim();
+			if (t != "")
+				clean.Insert(t);
+		}
+		if (clean.Count() == 0)
+			return "";
+		return clean.GetRandomElement();
+	}
+
+	static array<string> Chunks(string text, int size = 300)
+	{
+		array<string> parts = new array<string>();
+		int len = text.Length();
+		int start = 0;
+		while (start < len)
+		{
+			// cut after a comma (json has plenty): a cut inside a Russian letter would break it
+			int cut = len;
+			if (start + size < len)
+			{
+				int comma = text.IndexOfFrom(start + size, ",");
+				if (comma >= 0)
+					cut = comma + 1;
+			}
+			parts.Insert(text.Substring(start, cut - start));
+			start = cut;
+		}
+		return parts;
+	}
+
+	static void WriteText(ParamsWriteContext ctx, string text)
+	{
+		ctx.Write(Chunks(text));
+	}
+
+	static bool ReadText(ParamsReadContext ctx, out string text)
+	{
+		array<string> parts = new array<string>();
+		if (!ctx.Read(parts))
+			return false;
+		text = "";
+		foreach (string part : parts)
+			text += part;
+		return true;
+	}
+
+	static int ClampInt(int v, int lo, int hi)
+	{
+		if (v < lo)
+			return lo;
+		if (v > hi)
+			return hi;
+		return v;
+	}
+
+	static float AngleDiff(float to, float from)
+	{
+		float d = to - from;
+		while (d > 180)
+			d -= 360;
+		while (d < -180)
+			d += 360;
+		return d;
+	}
+
+	static float Dist2D(vector a, vector b)
+	{
+		float dx = a[0] - b[0];
+		float dz = a[2] - b[2];
+		return Math.Sqrt(dx * dx + dz * dz);
+	}
+};

@@ -1,0 +1,582 @@
+// Server: the camps, their bots (spawn when a player comes near, vanish when everyone is far, killed ones come
+// back after a while), bodies, the commands of the VPP window.
+
+class BotsSlot
+{
+	int Role;
+	PlayerBase Bot;
+	float BackAt;            // game time (s) when a killed bot of this place may come back; 0 = may now
+};
+
+class BotsCampState
+{
+	int CampId;
+	bool Active;
+	ref array<ref BotsSlot> Slots = new array<ref BotsSlot>();
+};
+
+class BotsCorpse
+{
+	PlayerBase Body;
+	float RemoveAt;
+};
+
+class BotsServer
+{
+	static const string DIR = "$profile:Bots";
+	static const string FILE = "$profile:Bots/bots.json";
+	static const string PERM_ADMIN = "Bots:Admin";
+	static const int TICK_MS = 1000;
+	static const float RESPAWN_CLEAR = 150;   // a killed bot comes back only when no player is this close
+
+	protected static ref BotsServer s_Instance;
+
+	protected ref BotsConfig m_Cfg;
+	protected ref map<int, ref BotsCampState> m_States = new map<int, ref BotsCampState>();
+	protected ref array<PlayerBase> m_Alive = new array<PlayerBase>();
+	protected ref array<ref BotsCorpse> m_Corpses = new array<ref BotsCorpse>();
+	protected float m_Time;
+
+	static BotsServer Get()
+	{
+		return s_Instance;
+	}
+
+	static void Start()
+	{
+		if (s_Instance)
+			return;
+		s_Instance = new BotsServer();
+		s_Instance.Init();
+	}
+
+	protected void Init()
+	{
+		if (!FileExist(DIR))
+			MakeDirectory(DIR);
+		Load();
+		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Tick, TICK_MS, true);
+		Print("[Bots] server started: camps " + m_Cfg.Camps.Count());
+	}
+
+	BotsGlobal Global()
+	{
+		return m_Cfg.Global;
+	}
+
+	array<PlayerBase> AliveBots()
+	{
+		return m_Alive;
+	}
+
+	// ---------------------------------------------------------------- the file
+
+	protected void Load()
+	{
+		m_Cfg = new BotsConfig();
+		if (FileExist(FILE))
+		{
+			string err;
+			BotsConfig loaded = new BotsConfig();
+			if (JsonFileLoader<BotsConfig>.LoadFile(FILE, loaded, err))
+			{
+				m_Cfg = loaded;
+				CopyFile(FILE, DIR + "/bots_backup.json");
+			}
+			else
+			{
+				Print("[Bots] !!! bots.json has an error, it is kept as bots_broken.json: " + err);
+				CopyFile(FILE, DIR + "/bots_broken.json");
+			}
+		}
+		m_Cfg.Complete();
+		Save();
+	}
+
+	protected void Save()
+	{
+		string err;
+		if (!JsonFileLoader<BotsConfig>.SaveFile(FILE, m_Cfg, err))
+			Print("[Bots] !!! cannot save bots.json: " + err);
+	}
+
+	// ---------------------------------------------------------------- every second
+
+	protected void Tick()
+	{
+		m_Time = GetGame().GetTickTime();
+		// forget removed / dead bots
+		for (int i = m_Alive.Count() - 1; i >= 0; i--)
+		{
+			if (!m_Alive[i] || !m_Alive[i].IsAlive())
+				m_Alive.Remove(i);
+		}
+		array<Man> players = new array<Man>();
+		GetGame().GetPlayers(players);
+
+		foreach (BotsCamp camp : m_Cfg.Camps)
+		{
+			BotsCampState st = State(camp);
+			if (!camp.Enabled)
+			{
+				if (st.Active)
+					Deactivate(st);
+				continue;
+			}
+			float nearest = NearestPlayer(camp.Pos, players);
+			if (!st.Active)
+			{
+				if (nearest <= m_Cfg.Global.SpawnDistance)
+					Activate(camp, st);
+				continue;
+			}
+			if (nearest > m_Cfg.Global.DespawnDistance)
+			{
+				Deactivate(st);
+				continue;
+			}
+			// killed ones come back when their time is up and nobody is right at the camp
+			foreach (BotsSlot slot : st.Slots)
+			{
+				if (slot.Bot && slot.Bot.IsAlive())
+					continue;
+				if (slot.Bot)
+				{
+					slot.Bot = null;
+					slot.BackAt = m_Time + camp.RespawnMinutes * 60;
+				}
+				if (m_Time >= slot.BackAt && nearest > RESPAWN_CLEAR)
+					SpawnSlot(camp, slot);
+			}
+		}
+
+		for (int c = m_Corpses.Count() - 1; c >= 0; c--)
+		{
+			BotsCorpse body = m_Corpses[c];
+			if (!body.Body)
+			{
+				m_Corpses.Remove(c);
+				continue;
+			}
+			if (m_Time >= body.RemoveAt)
+			{
+				GetGame().ObjectDelete(body.Body);
+				m_Corpses.Remove(c);
+			}
+		}
+	}
+
+	protected float NearestPlayer(vector pos, array<Man> players)
+	{
+		float best = 1000000;
+		foreach (Man man : players)
+		{
+			if (!man || !man.GetIdentity() || !man.IsAlive())
+				continue;
+			float d = BotsUtil.Dist2D(pos, man.GetPosition());
+			if (d < best)
+				best = d;
+		}
+		return best;
+	}
+
+	protected BotsCampState State(BotsCamp camp)
+	{
+		BotsCampState st;
+		if (m_States.Find(camp.Id, st))
+		{
+			if (st.Slots.Count() == camp.Riflemen + camp.Snipers + camp.Grenadiers)
+				return st;
+			Deactivate(st);
+		}
+		st = new BotsCampState();
+		st.CampId = camp.Id;
+		for (int role = 0; role < BotsRoleId.COUNT; role++)
+		{
+			int n = BotsUtil.ClampInt(camp.Count(role), 0, 30);
+			for (int k = 0; k < n; k++)
+			{
+				BotsSlot slot = new BotsSlot();
+				slot.Role = role;
+				st.Slots.Insert(slot);
+			}
+		}
+		m_States.Set(camp.Id, st);
+		return st;
+	}
+
+	protected void Activate(BotsCamp camp, BotsCampState st)
+	{
+		st.Active = true;
+		foreach (BotsSlot slot : st.Slots)
+		{
+			if (m_Time >= slot.BackAt)
+				SpawnSlot(camp, slot);
+		}
+	}
+
+	// everyone went away: the living bots vanish (they come back when someone comes near)
+	protected void Deactivate(BotsCampState st)
+	{
+		st.Active = false;
+		foreach (BotsSlot slot : st.Slots)
+		{
+			if (slot.Bot && slot.Bot.IsAlive())
+				GetGame().ObjectDelete(slot.Bot);
+			slot.Bot = null;
+		}
+	}
+
+	protected void SpawnSlot(BotsCamp camp, BotsSlot slot)
+	{
+		slot.Bot = SpawnBot(camp, slot.Role);
+		slot.BackAt = 0;
+		if (!slot.Bot)
+			slot.BackAt = m_Time + 60;   // a broken class: try again later, do not spam
+	}
+
+	protected PlayerBase SpawnBot(BotsCamp camp, int role)
+	{
+		BotsFaction f = m_Cfg.Faction(camp.Faction);
+		if (!f)
+			return null;
+		BotsRole cfg = f.Role(role);
+		array<string> bodies = BotsUtil.List(f.Bodies);
+		string body = "SurvivorM_Mirek";
+		if (bodies.Count() > 0)
+			body = BotsUtil.Pick(bodies.GetRandomElement());
+
+		vector pos = camp.Pos;
+		float ang = Math.RandomFloat(0, Math.PI2);
+		float r = Math.RandomFloat(0, Math.Max(2, camp.Radius * 0.7));
+		pos[0] = pos[0] + Math.Cos(ang) * r;
+		pos[2] = pos[2] + Math.Sin(ang) * r;
+		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+
+		PlayerBase bot = PlayerBase.Cast(GetGame().CreateObject(body, pos, false, true, true));
+		if (!bot)
+		{
+			Print("[Bots] !!! cannot create a bot of class " + body + " (camp «" + camp.Name + "»): it must be a character class like SurvivorM_Mirek");
+			return null;
+		}
+		bot.SetPosition(pos);
+		bot.SetOrientation(Vector(Math.RandomFloat(0, 360), 0, 0));
+		if (cfg)
+			Dress(bot, cfg, camp);
+		BotBrain brain = new BotBrain(bot, camp, role, cfg);
+		bot.Bots_SetBrain(brain, camp.Faction);
+		m_Alive.Insert(bot);
+		return bot;
+	}
+
+	protected void Dress(PlayerBase bot, BotsRole cfg, BotsCamp camp)
+	{
+		array<string> gear = BotsUtil.List(cfg.Gear);
+		foreach (string item : gear)
+		{
+			string cls = BotsUtil.Pick(item);
+			if (cls == "")
+				continue;
+			if (!bot.GetInventory().CreateInInventory(cls))
+				Print("[Bots] camp «" + camp.Name + "», " + cfg.Name + ": could not put on " + cls);
+		}
+		string weaponCls = BotsUtil.Pick(cfg.Weapon);
+		if (weaponCls == "")
+			return;
+		EntityAI inHands = bot.GetHumanInventory().CreateInHands(weaponCls);
+		Weapon_Base wpn = Weapon_Base.Cast(inHands);
+		if (!wpn)
+		{
+			Print("[Bots] camp «" + camp.Name + "», " + cfg.Name + ": " + weaponCls + " is not a firearm (or no such class)");
+			return;
+		}
+		array<string> atts = BotsUtil.List(cfg.Attachments);
+		foreach (string att : atts)
+		{
+			string attCls = BotsUtil.Pick(att);
+			if (attCls == "")
+				continue;
+			if (!wpn.GetInventory().CreateAttachment(attCls))
+				Print("[Bots] camp «" + camp.Name + "», " + cfg.Name + ": " + attCls + " does not fit " + weaponCls);
+		}
+		FillWeapon(wpn, BotsUtil.Pick(cfg.Ammo));
+	}
+
+	// a full magazine (or the inner magazine / the chamber) and a round in the chamber
+	static void FillWeapon(Weapon_Base wpn, string ammo)
+	{
+		if (!wpn)
+			return;
+		int mi = wpn.GetCurrentMuzzle();
+		Magazine mag = wpn.GetMagazine(mi);
+		if (mag)
+		{
+			mag.ServerSetAmmoCount(mag.GetAmmoMax());
+			string chamberAmmo = ammo;
+			if (chamberAmmo == "")
+				chamberAmmo = mag.GetType();
+			wpn.FillChamber(chamberAmmo);
+			return;
+		}
+		if (!wpn.SpawnAmmo(ammo))
+			wpn.SpawnAmmo();
+	}
+
+	// ---------------------------------------------------------------- events of the bots
+
+	void Alert(int campId, EntityAI target, PlayerBase from)
+	{
+		BotsCampState st;
+		if (!m_States.Find(campId, st))
+			return;
+		foreach (BotsSlot slot : st.Slots)
+		{
+			if (!slot.Bot || slot.Bot == from || !slot.Bot.IsAlive())
+				continue;
+			BotBrain brain = slot.Bot.Bots_GetBrain();
+			if (brain)
+				brain.OnAlert(target);
+		}
+	}
+
+	void OnBotKilled(PlayerBase bot, Object killer)
+	{
+		m_Alive.RemoveItem(bot);
+		// its place in the camp waits for the respawn time
+		foreach (int campId, BotsCampState st : m_States)
+		{
+			foreach (BotsSlot slot : st.Slots)
+			{
+				if (slot.Bot != bot)
+					continue;
+				slot.Bot = null;
+				int minutes = 20;
+				BotsCamp camp = m_Cfg.Camp(campId);
+				if (camp)
+					minutes = camp.RespawnMinutes;
+				slot.BackAt = GetGame().GetTickTime() + minutes * 60;
+			}
+		}
+		BotsCorpse body = new BotsCorpse();
+		body.Body = bot;
+		body.RemoveAt = GetGame().GetTickTime() + m_Cfg.Global.CorpseMinutes * 60;
+		m_Corpses.Insert(body);
+	}
+
+	// ---------------------------------------------------------------- the VPP window
+
+	protected bool IsAdmin(PlayerIdentity identity)
+	{
+		if (!identity || !GetPermissionManager())
+			return false;
+		return GetPermissionManager().VerifyPermission(identity.GetPlainId(), PERM_ADMIN, "", false);
+	}
+
+	void OnAdminRPC(PlayerBase p, PlayerIdentity sender, int op, ParamsReadContext ctx)
+	{
+		if (!IsAdmin(sender))
+		{
+			Msg(p, "Нет права " + PERM_ADMIN + " (VPP → Permission Editor)");
+			return;
+		}
+		if (op == BotsMsg.REQUEST)
+		{
+			SendData(p);
+			return;
+		}
+		if (op == BotsMsg.SAVE_CAMP)
+		{
+			string campJson;
+			int here;
+			if (!BotsUtil.ReadText(ctx, campJson) || !ctx.Read(here))
+				return;
+			BotsCamp camp = new BotsCamp();
+			string err;
+			JsonSerializer js = new JsonSerializer();
+			if (!js.ReadFromString(camp, campJson, err))
+			{
+				Msg(p, "Ошибка данных лагеря: " + err);
+				return;
+			}
+			SaveCamp(p, camp, here == 1);
+			return;
+		}
+		if (op == BotsMsg.DELETE_CAMP)
+		{
+			int delId;
+			if (!ctx.Read(delId))
+				return;
+			BotsCamp gone = m_Cfg.Camp(delId);
+			if (!gone)
+				return;
+			ResetCamp(delId);
+			m_States.Remove(delId);
+			m_Cfg.Camps.RemoveItem(gone);
+			Save();
+			Msg(p, "Лагерь «" + gone.Name + "» удалён");
+			SendData(p);
+			return;
+		}
+		if (op == BotsMsg.SAVE_FACTION)
+		{
+			string facJson;
+			if (!BotsUtil.ReadText(ctx, facJson))
+				return;
+			BotsFaction fac = new BotsFaction();
+			string ferr;
+			JsonSerializer fjs = new JsonSerializer();
+			if (!fjs.ReadFromString(fac, facJson, ferr))
+			{
+				Msg(p, "Ошибка данных фракции: " + ferr);
+				return;
+			}
+			SaveFaction(p, fac);
+			return;
+		}
+		if (op == BotsMsg.SAVE_GLOBAL)
+		{
+			string gJson;
+			if (!BotsUtil.ReadText(ctx, gJson))
+				return;
+			BotsGlobal glob = new BotsGlobal();
+			string gerr;
+			JsonSerializer gjs = new JsonSerializer();
+			if (!gjs.ReadFromString(glob, gJson, gerr))
+				return;
+			glob.SpawnDistance = Math.Clamp(glob.SpawnDistance, 100, 3000);
+			glob.DespawnDistance = Math.Max(glob.DespawnDistance, glob.SpawnDistance + 50);
+			glob.CorpseMinutes = BotsUtil.ClampInt(glob.CorpseMinutes, 1, 600);
+			glob.ForgetDistance = Math.Clamp(glob.ForgetDistance, 1, 5);
+			m_Cfg.Global = glob;
+			Save();
+			Msg(p, "Общие настройки сохранены");
+			SendData(p);
+			return;
+		}
+		if (op == BotsMsg.RESPAWN_CAMP)
+		{
+			int resId;
+			if (!ctx.Read(resId))
+				return;
+			ResetCamp(resId);
+			Msg(p, "Лагерь заселён заново (боты появятся, когда игрок рядом)");
+			return;
+		}
+		if (op == BotsMsg.TELEPORT)
+		{
+			int tpId;
+			if (!ctx.Read(tpId))
+				return;
+			BotsCamp tp = m_Cfg.Camp(tpId);
+			if (!tp)
+				return;
+			vector to = tp.Pos;
+			to[0] = to[0] + tp.Radius + tp.Aggro + 20;
+			to[1] = GetGame().SurfaceY(to[0], to[2]);
+			p.SetPosition(to);
+			Msg(p, "Вы у лагеря «" + tp.Name + "» (за пределом агрессии)");
+			return;
+		}
+	}
+
+	protected void SaveCamp(PlayerBase p, BotsCamp camp, bool here)
+	{
+		camp.Faction = BotsUtil.ClampInt(camp.Faction, 0, BotsFactionId.COUNT - 1);
+		camp.Radius = Math.Clamp(camp.Radius, 3, 300);
+		camp.Aggro = Math.Clamp(camp.Aggro, 5, 500);
+		camp.Riflemen = BotsUtil.ClampInt(camp.Riflemen, 0, 30);
+		camp.Snipers = BotsUtil.ClampInt(camp.Snipers, 0, 30);
+		camp.Grenadiers = BotsUtil.ClampInt(camp.Grenadiers, 0, 30);
+		camp.RespawnMinutes = BotsUtil.ClampInt(camp.RespawnMinutes, 1, 1440);
+		if (camp.Name == "")
+			camp.Name = BotsDefaults.FactionName(camp.Faction);
+		BotsCamp old = null;
+		if (camp.Id > 0)
+			old = m_Cfg.Camp(camp.Id);
+		if (here || (!old && camp.Pos == vector.Zero))
+			camp.Pos = p.GetPosition();
+		else if (old && camp.Pos == vector.Zero)
+			camp.Pos = old.Pos;
+		if (old)
+		{
+			ResetCamp(old.Id);
+			m_States.Remove(old.Id);
+			int at = m_Cfg.Camps.Find(old);
+			m_Cfg.Camps.Set(at, camp);
+		}
+		else
+		{
+			camp.Id = m_Cfg.NextCampId;
+			m_Cfg.NextCampId++;
+			m_Cfg.Camps.Insert(camp);
+		}
+		Save();
+		Msg(p, "Лагерь «" + camp.Name + "» сохранён (#" + camp.Id + ")");
+		SendData(p, camp.Id);
+	}
+
+	protected void SaveFaction(PlayerBase p, BotsFaction fac)
+	{
+		BotsFaction old = m_Cfg.Faction(fac.Id);
+		if (!old)
+			return;
+		if (fac.Name == "")
+			fac.Name = old.Name;
+		while (fac.Roles.Count() < BotsRoleId.COUNT)
+			fac.Roles.Insert(old.Roles[fac.Roles.Count()]);
+		foreach (BotsRole r : fac.Roles)
+		{
+			r.Range = Math.Clamp(r.Range, 20, 1000);
+			r.Accuracy = Math.Clamp(r.Accuracy, 0, 1);
+		}
+		int at = m_Cfg.Factions.Find(old);
+		m_Cfg.Factions.Set(at, fac);
+		Save();
+		// the camps of this faction put on the new loadout
+		foreach (BotsCamp camp : m_Cfg.Camps)
+		{
+			if (camp.Faction == fac.Id)
+				ResetCamp(camp.Id);
+		}
+		Msg(p, "Снаряжение «" + fac.Name + "» сохранено, лагеря переодеты");
+		SendData(p);
+	}
+
+	// all bots of the camp go, the camp is filled again (now if a player is near)
+	protected void ResetCamp(int campId)
+	{
+		BotsCampState st;
+		if (!m_States.Find(campId, st))
+			return;
+		foreach (BotsSlot slot : st.Slots)
+		{
+			if (slot.Bot && slot.Bot.IsAlive())
+				GetGame().ObjectDelete(slot.Bot);
+			slot.Bot = null;
+			slot.BackAt = 0;
+		}
+		st.Active = false;
+	}
+
+	protected void SendData(PlayerBase p, int selectCamp = 0)
+	{
+		string json;
+		JsonSerializer js = new JsonSerializer();
+		js.WriteToString(m_Cfg, false, json);
+		ScriptRPC rpc = new ScriptRPC();
+		rpc.Write(BotsMsg.DATA);
+		rpc.Write(selectCamp);
+		BotsUtil.WriteText(rpc, json);
+		rpc.Send(p, BOTS_RPC, true, p.GetIdentity());
+	}
+
+	protected void Msg(PlayerBase p, string text)
+	{
+		if (!p || !p.GetIdentity())
+			return;
+		ScriptRPC rpc = new ScriptRPC();
+		rpc.Write(BotsMsg.MSG);
+		rpc.Write(text);
+		rpc.Send(p, BOTS_RPC, true, p.GetIdentity());
+	}
+};

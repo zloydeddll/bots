@@ -1,0 +1,76 @@
+modded class PlayerBase
+{
+	// a bot: its brain (server only) and its faction (+1, synced: 0 = not a bot)
+	protected ref BotBrain m_BotsBrain;
+	protected int m_BotsFaction;
+
+	override void Init()
+	{
+		super.Init();
+		RegisterNetSyncVariableInt("m_BotsFaction");
+	}
+
+	void Bots_SetBrain(BotBrain brain, int faction)
+	{
+		m_BotsBrain = brain;
+		m_BotsFaction = faction + 1;
+		SetSynchDirty();
+	}
+
+	BotBrain Bots_GetBrain()
+	{
+		return m_BotsBrain;
+	}
+
+	bool Bots_IsBot()
+	{
+		return m_BotsFaction > 0;
+	}
+
+	override void CommandHandler(float pDt, int pCurrentCommandID, bool pCurrentCommandFinished)
+	{
+		if (m_BotsBrain && GetGame().IsServer())
+			m_BotsBrain.Update(pDt);
+		super.CommandHandler(pDt, pCurrentCommandID, pCurrentCommandFinished);
+	}
+
+	override void EEHitBy(TotalDamageResult damageResult, int damageType, EntityAI source, int component, string dmgZone, string ammo, vector modelPos, float speedCoef)
+	{
+		super.EEHitBy(damageResult, damageType, source, component, dmgZone, ammo, modelPos, speedCoef);
+		if (m_BotsBrain && GetGame().IsServer() && IsAlive())
+			m_BotsBrain.OnHit(source);
+	}
+
+	override void EEKilled(Object killer)
+	{
+		super.EEKilled(killer);
+		if (m_BotsBrain && GetGame().IsServer())
+		{
+			if (BotsServer.Get())
+				BotsServer.Get().OnBotKilled(this, killer);
+			m_BotsBrain = null;
+		}
+	}
+
+	override void OnRPC(PlayerIdentity sender, int rpc_type, ParamsReadContext ctx)
+	{
+		super.OnRPC(sender, rpc_type, ctx);
+		if (rpc_type != BOTS_RPC)
+			return;
+		int op;
+		if (!ctx.Read(op))
+			return;
+		if (GetGame().IsDedicatedServer())
+		{
+			// a client talks only through its own character
+			if (!sender || !GetIdentity() || sender.GetId() != GetIdentity().GetId())
+				return;
+			if (BotsServer.Get())
+				BotsServer.Get().OnAdminRPC(this, sender, op, ctx);
+		}
+		else
+		{
+			BotsClient.OnRPC(op, ctx);
+		}
+	}
+};
