@@ -1,6 +1,7 @@
 // Shared data of the Bots mod: faction camps guarded by bots, the loadouts of the factions, the network messages.
 
 const int BOTS_RPC = 77177201;
+const int BOTS_SHOT_RPC = 77177202;    // server -> clients, on the bot: it fired (string: the cartridge)
 
 class BotsMsg
 {

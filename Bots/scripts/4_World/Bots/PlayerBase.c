@@ -55,6 +55,16 @@ modded class PlayerBase
 	override void OnRPC(PlayerIdentity sender, int rpc_type, ParamsReadContext ctx)
 	{
 		super.OnRPC(sender, rpc_type, ctx);
+		if (rpc_type == BOTS_SHOT_RPC)
+		{
+			if (!GetGame().IsDedicatedServer())
+			{
+				string shotAmmo;
+				if (ctx.Read(shotAmmo))
+					BotsClient.PlayShot(this, shotAmmo);
+			}
+			return;
+		}
 		if (rpc_type != BOTS_RPC)
 			return;
 		int op;

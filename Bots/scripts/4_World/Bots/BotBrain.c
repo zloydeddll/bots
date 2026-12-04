@@ -1331,45 +1331,32 @@ class BotBrain : Managed
 		m_Offset = Vector(Math.RandomFloat(-spread, spread), Math.RandomFloat(-spread, spread) * 0.7, Math.RandomFloat(-spread, spread));
 	}
 
+	// The game does not let a bot hold its weapon raised, and a shot through the weapon goes along the barrel
+	// (into the ground) and is silent for the players. So the bot shoots on its own: a bullet ray from the
+	// eyes to the aim point (with the spread of its accuracy), the damage of the real cartridge on what it hits,
+	// and the players near hear the shot of the weapon and see the muzzle flash.
+	int m_MagLeft = -1;
+
 	protected void Shoot(float dt)
 	{
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
-		if (!wpn || m_ReloadIn >= 0)
+		if (!wpn || m_ReloadIn >= 0 || !m_Target)
 			return;
-		float dist = 0;
-		if (m_Target)
-			dist = vector.Distance(m_Bot.GetPosition(), m_Target.GetPosition());
-		bool aimed = Math.AbsFloat(m_AimErrYaw) < 5 && Math.AbsFloat(m_AimErrPitch) < 5;
-		if (!aimed && m_AimingFor < 2.0)
+		bool aimed = Math.AbsFloat(m_AimErrYaw) < 6;
+		if (!aimed && m_AimingFor < 1.5)
 			return;
-
 		m_FireIn -= dt;
 		if (m_FireIn > 0)
 			return;
-		int mi = wpn.GetCurrentMuzzle();
-		if (wpn.IsChamberEmpty(mi) || wpn.IsChamberFiredOut(mi) || wpn.IsJammed())
+		if (m_MagLeft < 0)
+			m_MagLeft = MagSize(wpn);
+		if (m_MagLeft <= 0)
 		{
-			if (m_ReloadIn < 0)
-				m_ReloadIn = Math.RandomFloat(2.5, 4);
+			m_ReloadIn = Math.RandomFloat(2.5, 4);
 			return;
 		}
-		if (m_Bot.GetWeaponManager().CanFire(wpn))
-		{
-			m_BlockedFor = 0;
-			m_Bot.GetWeaponManager().Fire(wpn);
-		}
-		else
-		{
-			// the vanilla check says no (weapon not raised yet, lifted at a wall, inventory busy...): after a while
-			// pull the trigger anyway when the gun is up, and say once why it was refused
-			m_BlockedFor += dt;
-			if (m_BlockedFor < 0.3)
-				return;
-			ReportBlocked(wpn);
-			if (!m_Bot.IsRaised() || wpn.IsCoolDown())
-				return;
-			wpn.ProcessWeaponEvent(new WeaponEventTrigger(m_Bot));
-		}
+		m_MagLeft--;
+		FireShot(wpn);
 		NewOffset();
 
 		if (m_Role == BotsRoleId.SNIPER)
@@ -1384,6 +1371,99 @@ class BotBrain : Managed
 			m_FireIn = 0.12;
 		else
 			m_FireIn = Math.RandomFloat(0.8, 1.8);
+	}
+
+	protected int MagSize(Weapon_Base wpn)
+	{
+		Magazine mag = wpn.GetMagazine(wpn.GetCurrentMuzzle());
+		if (mag && mag.GetAmmoMax() > 0)
+			return mag.GetAmmoMax();
+		if (m_Role == BotsRoleId.SNIPER)
+			return 10;
+		return 30;
+	}
+
+	// the cartridge (CfgAmmo) of the weapon: its damage is what the bullet does
+	protected string AmmoOf(Weapon_Base wpn)
+	{
+		int mi = wpn.GetCurrentMuzzle();
+		float dmg;
+		string ammo;
+		if (wpn.GetCartridgeInfo(mi, dmg, ammo) && ammo != "")
+			return ammo;
+		Magazine mag = wpn.GetMagazine(mi);
+		if (mag)
+		{
+			ammo = GetGame().ConfigGetTextOut("CfgMagazines " + mag.GetType() + " ammo");
+			if (ammo != "")
+				return ammo;
+		}
+		if (m_Ammo != "")
+		{
+			ammo = GetGame().ConfigGetTextOut("CfgMagazines " + m_Ammo + " ammo");
+			if (ammo != "")
+				return ammo;
+		}
+		return "Bullet_762x39";
+	}
+
+	protected void FireShot(Weapon_Base wpn)
+	{
+		string ammo = AmmoOf(wpn);
+
+		// the sound and the flash for the players
+		ScriptRPC rpc = new ScriptRPC();
+		rpc.Write(ammo);
+		rpc.Send(m_Bot, BOTS_SHOT_RPC, false, null);
+
+		// the bullet
+		vector from = EyePos();
+		vector aimAt = AimPoint(m_Target) + m_Offset;
+		vector dir = vector.Direction(from, aimAt).Normalized();
+		from = from + dir * 0.5;
+		vector to = from + dir * (m_Range + 30);
+		vector contact;
+		vector contactDir;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectFire, 0.0))
+			return;
+		for (int i = 0; i < hits.Count(); i++)
+		{
+			Object o = hits.Get(i);
+			if (!o)
+				continue;
+			EntityAI hitEnt = EntityAI.Cast(o);
+			if (hitEnt && hitEnt.GetHierarchyRoot() == m_Bot)
+				continue;                                  // own gear
+			EntityAI victim = null;
+			if (hitEnt)
+				victim = hitEnt.GetHierarchyRoot();
+			if (!victim || !victim.IsAlive())
+				return;                                    // a wall, a tree...: the bullet stops there
+			if (!victim.IsMan() && !DayZCreature.Cast(victim))
+				return;
+			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), 1.0);
+			return;
+		}
+	}
+
+	// where the bullet lands on the body: mostly the chest, sometimes the head (more often for a good shot)
+	protected string HitZone()
+	{
+		float r = Math.RandomFloat01();
+		float head = 0.05 + m_Accuracy * 0.1;
+		if (r < head)
+			return "Head";
+		if (r < 0.65)
+			return "Torso";
+		if (r < 0.75)
+			return "LeftArm";
+		if (r < 0.85)
+			return "RightArm";
+		if (r < 0.93)
+			return "LeftLeg";
+		return "RightLeg";
 	}
 
 	protected void ReportBlocked(Weapon_Base wpn)
@@ -1416,6 +1496,6 @@ class BotBrain : Managed
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn)
 			return;
-		BotsServer.FillWeapon(wpn, m_Ammo);
+		m_MagLeft = MagSize(wpn);
 	}
 };
