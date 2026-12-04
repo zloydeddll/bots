@@ -154,6 +154,10 @@ class BotBrain : Managed
 		}
 		m_SinceSeen += dt;
 		m_ReplanIn -= dt;
+		m_UnderFire -= dt;
+		m_FlashIn -= dt;
+		if (m_State == BotBrainState.COMBAT && m_Target)
+			Siege(dt);
 
 		float speed = 0;
 		bool raise = false;
@@ -180,6 +184,8 @@ class BotBrain : Managed
 				}
 				walking = true;
 				speed = 2;
+				if (m_Rush)
+					speed = 3;     // under fire in the open: sprint to the cover
 			}
 			else if (m_Tactic == BotTactic.HIDE || (m_Tactic == BotTactic.COVER && !m_PeekUp))
 			{
@@ -211,14 +217,16 @@ class BotBrain : Managed
 				wantYaw = toLast.VectorToAngles()[0];
 				turn = true;
 			}
-			else if (m_Role != BotsRoleId.SNIPER && BotsUtil.Dist2D(pos, m_LastSeenPos) > 2)
+			else if (m_Role != BotsRoleId.SNIPER && BotsUtil.Dist2D(pos, ChaseGoal()) > 2)
 			{
-				// go where it was seen last, along the navmesh (snipers stay at the camp)
-				if (m_Path.Count() == 0 || m_ReplanIn <= 0 || BotsUtil.Dist2D(m_PathGoal, m_LastSeenPos) > 3)
-					PlanPath(m_LastSeenPos);
+				// run where it was seen last, along the navmesh, each to his own side of it (no crowd);
+				// the last metres walking with the weapon up (snipers stay at the camp)
+				vector goal = ChaseGoal();
+				if (m_Path.Count() == 0 || m_ReplanIn <= 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 3)
+					PlanPath(goal);
 				walking = true;
 				speed = 2;
-				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 25)
+				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 10)
 				{
 					speed = 1;
 					raise = true;
@@ -250,7 +258,7 @@ class BotBrain : Managed
 			if (NextWaypoint(pos, wp))
 			{
 				vector toWp = wp - pos;
-				wantYaw = toWp.VectorToAngles()[0];
+				wantYaw = KeepApart(pos, toWp.VectorToAngles()[0], dt);
 				turn = true;
 				// a wall / fence right ahead: walk round it
 				m_FeelIn -= dt;
@@ -300,7 +308,7 @@ class BotBrain : Managed
 			m_RaiseHold = 5;
 		else
 			m_RaiseHold -= dt;
-		raise = m_RaiseHold > 0 && HasGun();
+		raise = m_RaiseHold > 0 && HasGun() && speed < 3;   // sprinting: the gun down, like a player
 		bool aimPose = AimPose(raise && speed == 0 && !walking, crouch, dt);
 		if (!aimPose)
 			ApplyStance(crouch, raise, dt);   // the aim command holds the pose itself
@@ -454,7 +462,10 @@ class BotBrain : Managed
 				float keep = Math.Max(m_Aggro * forgetMul, m_Range);
 				float far = vector.Distance(m_Bot.GetPosition(), m_Target.GetPosition());
 				float fromHome = BotsUtil.Dist2D(m_Bot.GetPosition(), m_Home);
-				if (far > keep || m_SinceSeen > 25 || fromHome > m_Radius + keep)
+				float forget = 25;
+				if (far < 35)
+					forget = 70;      // hiding close by (in a house, behind a wall): they wait for him longer
+				if (far > keep || m_SinceSeen > forget || fromHome > m_Radius + keep)
 					DropTarget();
 			}
 		}
@@ -588,6 +599,9 @@ class BotBrain : Managed
 		m_LastSeenPos = t.GetPosition();
 		m_SinceSeen = 0;
 		m_Sees = CanSee(t);
+		// each bot runs to its own side of the enemy, not all into one point
+		m_ChaseOffset = Vector(Math.RandomFloat(0, 360), 0, 0).AnglesToVector() * Math.RandomFloat(3, 8);
+		m_ChaseOffset[1] = 0;
 		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
 		if (m_Tactic != BotTactic.HIDE && !(m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE))
 		{
@@ -622,6 +636,7 @@ class BotBrain : Managed
 			return;
 		if (!IsValidTarget(shooter))
 			return;
+		TakeFire();
 		if (m_Target && m_Sees && m_Target != shooter)
 			return;
 		m_Target = null;
@@ -737,6 +752,23 @@ class BotBrain : Managed
 			}
 		}
 
+		// shot at while standing in the open: to the nearest cover at once, sprinting
+		if (m_UnderFire > 0 && m_RushIn <= 0 && (m_Tactic == BotTactic.NONE || (m_Tactic == BotTactic.HOLD && m_Role != BotsRoleId.SNIPER)))
+		{
+			m_RushIn = 4;
+			vector coverAt;
+			bool gotCover = FindCover(false, coverAt);
+			if (!gotCover)
+				gotCover = FindCover(true, coverAt);
+			if (gotCover && BotsUtil.Dist2D(pos, coverAt) > 1.5)
+			{
+				GoTo(coverAt, BotTactic.COVER);
+				m_Rush = true;
+				return;
+			}
+		}
+		m_RushIn -= dt;
+
 		if (m_Tactic == BotTactic.MOVE)
 		{
 			m_MoveFor += dt;
@@ -846,6 +878,7 @@ class BotBrain : Managed
 
 	protected void GoTo(vector place, int after)
 	{
+		m_Rush = false;
 		m_Tactic = BotTactic.MOVE;
 		m_TacticAfter = after;
 		m_TacticPos = place;
@@ -856,6 +889,7 @@ class BotBrain : Managed
 
 	protected void Arrive(int tactic)
 	{
+		m_Rush = false;
 		m_Tactic = tactic;
 		m_Path.Clear();
 		m_PeekUp = false;
@@ -1041,6 +1075,8 @@ class BotBrain : Managed
 				float fd = BotsUtil.Dist2D(cand, foePos);
 				if (fd < 6)
 					continue;
+				if (SpotTaken(cand, 2.5))
+					continue;                         // a mate is there or runs there
 				if (!hide && fd > m_Range * 0.9)
 					continue;
 				if (!Blocks(eye, cand + Vector(0, 0.9, 0)))
@@ -1221,6 +1257,193 @@ class BotBrain : Managed
 	// something solid at knee or chest height right ahead
 	float m_DoorWait;
 	float m_ClimbWait;
+
+	// ---------------------------------------------------------------- moving together, under fire, sieges
+
+	vector m_ChaseOffset;
+	float m_UnderFire;
+	float m_RushIn;
+	bool m_Rush;
+	float m_ApartIn;
+	vector m_ApartPush;
+	float m_SiegeIn;
+	float m_FlashIn = 10;
+	static ref map<int, int> s_CampFlashAt;
+
+	// shot at (hit, or a hostile shot close by): looks for cover at once
+	void TakeFire()
+	{
+		m_UnderFire = 8;
+		m_RushIn = Math.Min(m_RushIn, Math.RandomFloat(0, 0.4));
+	}
+
+	// a shot of a player near the bot: it turns to him and, close, takes cover
+	void HeardShot(EntityAI shooter, float dist)
+	{
+		if (!shooter || !IsValidTarget(shooter))
+			return;
+		if (dist < 60)
+			TakeFire();
+		if (!m_Target && dist < Math.Max(m_Aggro * 1.5, m_Range))
+			SetTarget(shooter);
+	}
+
+	// where to run when the enemy is out of sight: his last place, a few metres to the own side of it
+	protected vector ChaseGoal()
+	{
+		vector pos = m_Bot.GetPosition();
+		if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 12)
+			return m_LastSeenPos;
+		vector goal = m_LastSeenPos + m_ChaseOffset;
+		goal[1] = GetGame().SurfaceY(goal[0], goal[2]);
+		return goal;
+	}
+
+	// a mate stands there or goes there
+	protected bool SpotTaken(vector spot, float radius)
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv)
+			return false;
+		array<PlayerBase> all = srv.AliveBots();
+		if (!all)
+			return false;
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			if (BotsUtil.Dist2D(mate.GetPosition(), spot) < radius)
+				return true;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (mb && mb.m_Tactic != BotTactic.NONE && BotsUtil.Dist2D(mb.m_TacticPos, spot) < radius)
+				return true;
+		}
+		return false;
+	}
+
+	// walking: steer away from mates closer than 2.5 m (no crowd, no running into each other)
+	protected float KeepApart(vector pos, float yaw, float dt)
+	{
+		m_ApartIn -= dt;
+		if (m_ApartIn <= 0)
+		{
+			m_ApartIn = 0.4;
+			m_ApartPush = vector.Zero;
+			BotsServer srv = BotsServer.Get();
+			array<PlayerBase> all = null;
+			if (srv)
+				all = srv.AliveBots();
+			if (all)
+			{
+				for (int i = 0; i < all.Count(); i++)
+				{
+					PlayerBase mate = all.Get(i);
+					if (!mate || mate == m_Bot || !mate.IsAlive())
+						continue;
+					vector away = pos - mate.GetPosition();
+					away[1] = 0;
+					float d = away.Length();
+					if (d > 2.5 || d < 0.01)
+						continue;
+					m_ApartPush = m_ApartPush + away.Normalized() * ((2.5 - d) / 2.5);
+				}
+			}
+		}
+		if (m_ApartPush.Length() < 0.05)
+			return yaw;
+		vector fwd = Vector(yaw, 0, 0).AnglesToVector();
+		fwd[1] = 0;
+		fwd.Normalize();
+		vector steer = fwd + m_ApartPush * 1.2;
+		steer[1] = 0;
+		if (steer.Length() < 0.05)
+			return yaw;
+		return steer.VectorToAngles()[0];
+	}
+
+	// the enemy hides close by out of sight (a house, a booth): they hear where he is and go there
+	// (through the door, which they open), and riflemen throw a flashbang in now and then
+	protected void Siege(float dt)
+	{
+		if (m_Sees || m_SinceSeen < 2.5)
+			return;
+		vector pos = m_Bot.GetPosition();
+		vector foePos = m_Target.GetPosition();
+		float foeDist = vector.Distance(pos, foePos);
+		m_SiegeIn -= dt;
+		if (m_SiegeIn <= 0 && foeDist < 30 && BotsUtil.Dist2D(pos, m_LastSeenPos) < 4)
+		{
+			m_SiegeIn = 3;
+			if (BotsUtil.Dist2D(m_LastSeenPos, foePos) > 1.5)
+			{
+				m_LastSeenPos = foePos;          // heard him: the steps, the door
+				m_Path.Clear();
+			}
+		}
+		if (m_Role == BotsRoleId.RIFLEMAN && m_FlashIn <= 0 && foeDist > 5 && foeDist < 30 && m_SinceSeen > 4)
+		{
+			m_FlashIn = 3;
+			if (m_Tactic == BotTactic.MOVE || m_Tactic == BotTactic.HIDE)
+				return;
+			BotsServer srv = BotsServer.Get();
+			if (!srv || srv.Global().FlashSeconds <= 0)
+				return;
+			if (!m_Target.IsMan())
+				return;
+			// not the whole camp at once
+			if (!s_CampFlashAt)
+				s_CampFlashAt = new map<int, int>();
+			int now = GetGame().GetTime();
+			int last;
+			if (s_CampFlashAt.Find(m_CampId, last) && now - last < 10000)
+				return;
+			if (ThrowFlash(foePos))
+			{
+				s_CampFlashAt.Set(m_CampId, now);
+				m_FlashIn = srv.Global().FlashSeconds * Math.RandomFloat(0.8, 1.3);
+			}
+		}
+	}
+
+	// a flashbang over a short arc to the spot, it goes off 1.8 s after the throw
+	protected bool ThrowFlash(vector at)
+	{
+		vector from = EyePos() + Vector(0, 0.2, 0);
+		vector flat = at - from;
+		flat[1] = 0;
+		float d = flat.Length();
+		if (d < 3)
+			return false;
+		flat.Normalize();
+		from = from + flat * 0.6;
+		float h = at[1] + 0.3 - from[1];
+		float g = 9.81;
+		float ang = 35 * Math.DEG2RAD;
+		float den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
+		if (den <= 0.1)
+		{
+			ang = 55 * Math.DEG2RAD;
+			den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
+			if (den <= 0.1)
+				return false;
+		}
+		float v = Math.Sqrt(g * d * d / den);
+		if (v > 25)
+			return false;
+		Grenade_Base nade = Grenade_Base.Cast(GetGame().CreateObjectEx("FlashGrenade", from, ECE_CREATEPHYSICS));
+		if (!nade)
+			return false;
+		nade.Unpin();
+		float mass = GetGame().ConfigGetFloat("CfgVehicles FlashGrenade weight") / 1000;
+		if (mass <= 0)
+			mass = 0.35;
+		vector vel = flat * (v * Math.Cos(ang)) + Vector(0, v * Math.Sin(ang), 0);
+		nade.ThrowPhysically(null, vel * mass, false);
+		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(nade.ActivateImmediate, 1800, false);
+		Print("[Bots] camp " + m_CampId + ": a flashbang thrown " + Math.Round(d) + " m");
+		return true;
+	}
 
 	// a closed door right ahead (not locked): open it, like a player does
 	protected bool OpenDoorAhead(float yaw)
@@ -1619,10 +1842,15 @@ class BotBrain : Managed
 		vector contact;
 		vector contactDir;
 		int component;
-		set<Object> hits = new set<Object>();
 		EntityAI victim = null;
-		if (DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectFire, 0.0))
+		// a window: the bot sees the enemy through it (the view goes through glass), so the bullet
+		// goes through the house's glass too (a wall would also block the view)
+		for (int pass = 0; pass < 4; pass++)
 		{
+			set<Object> hits = new set<Object>();
+			if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectFire, 0.0))
+				break;
+			Object first = null;
 			for (int i = 0; i < hits.Count(); i++)
 			{
 				Object o = hits.Get(i);
@@ -1631,10 +1859,20 @@ class BotBrain : Managed
 				EntityAI hitEnt = EntityAI.Cast(o);
 				if (hitEnt && hitEnt.GetHierarchyRoot() == m_Bot)
 					continue;                              // own gear
-				if (hitEnt)
-					victim = hitEnt.GetHierarchyRoot();
-				break;                                     // the first thing on the way stops the bullet
+				first = o;
+				break;
 			}
+			if (!first)
+				break;
+			if (Building.Cast(first) && m_Sees && vector.Distance(contact, from) < vector.Distance(aimAt, from) - 0.5)
+			{
+				from = contact + dir * 0.15;               // through the glass
+				continue;
+			}
+			EntityAI firstEnt = EntityAI.Cast(first);
+			if (firstEnt)
+				victim = firstEnt.GetHierarchyRoot();
+			break;                                         // the first thing on the way stops the bullet
 		}
 		if (victim && victim.IsAlive() && IsFriend(victim))
 			return false;

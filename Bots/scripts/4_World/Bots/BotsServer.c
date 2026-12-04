@@ -69,6 +69,29 @@ class BotsServer
 		return m_Alive;
 	}
 
+	// a player fired: the bots near hear it (the shooter is no secret any more, close by they take cover)
+	void OnPlayerShot(Weapon_Base wpn)
+	{
+		if (!wpn || !m_Alive)
+			return;
+		PlayerBase shooter = PlayerBase.Cast(wpn.GetHierarchyRootPlayer());
+		if (!shooter || shooter.Bots_IsBot() || !shooter.GetIdentity())
+			return;
+		vector at = shooter.GetPosition();
+		for (int i = 0; i < m_Alive.Count(); i++)
+		{
+			PlayerBase bot = m_Alive.Get(i);
+			if (!bot || !bot.IsAlive())
+				continue;
+			float d = vector.Distance(bot.GetPosition(), at);
+			if (d > 150)
+				continue;
+			BotBrain brain = bot.Bots_GetBrain();
+			if (brain)
+				brain.HeardShot(shooter, d);
+		}
+	}
+
 	// ---------------------------------------------------------------- the file
 
 	protected void Load()
@@ -456,6 +479,7 @@ class BotsServer
 			glob.MutantRange = Math.Clamp(glob.MutantRange, 0, 300);
 			glob.PsiDamage = Math.Clamp(glob.PsiDamage, 0, 100);
 			glob.BulletDamage = Math.Clamp(glob.BulletDamage, 0, 300);
+			glob.FlashSeconds = Math.Clamp(glob.FlashSeconds, 0, 3600);
 			m_Cfg.Global = glob;
 			Save();
 			Msg(p, "Общие настройки сохранены");

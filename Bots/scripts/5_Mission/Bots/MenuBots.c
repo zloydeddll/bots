@@ -83,6 +83,7 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdMutants;
 	protected EditBoxWidget m_EdPsi;
 	protected EditBoxWidget m_EdBullet;
+	protected EditBoxWidget m_EdFlash;
 	protected ButtonWidget m_BtnFight;
 	protected ButtonWidget m_BtnSaveCommon;
 	protected bool m_EdFight = true;
@@ -357,6 +358,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdMutants = null;
 		m_EdPsi = null;
 		m_EdBullet = null;
+		m_EdFlash = null;
 		m_BtnFight = null;
 		m_BtnSaveCommon = null;
 		m_Built = -1;
@@ -449,9 +451,11 @@ class MenuBots extends AdminHudSubMenu
 		m_EdPsi = MkEdit(lw, 0.53, 0.12, 0.05);
 		MkLabel(true, "Урон пуль ботов, % от настоящего", 0.0, 0.60, lw, 0.05);
 		m_EdBullet = MkEdit(lw, 0.60, 0.12, 0.05);
-		m_BtnFight = MkButton(true, "", 0.0, 0.67, 0.52, 0.05);
-		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.74, 0.52, 0.06);
-		MultilineTextWidget hint = MkText(0.0, 0.82, 1.0, 0.16);
+		MkLabel(true, "Светошумовая: раз в N с на бойца (0 — нет)", 0.0, 0.67, lw, 0.05);
+		m_EdFlash = MkEdit(lw, 0.67, 0.12, 0.05);
+		m_BtnFight = MkButton(true, "", 0.0, 0.74, 0.52, 0.05);
+		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.81, 0.52, 0.06);
+		MultilineTextWidget hint = MkText(0.0, 0.88, 1.0, 0.11);
 		if (hint)
 			hint.SetText("Заражённых боты бьют всегда, других существ — если в имени класса есть одно из слов (Wolf, Bear, Bloodsucker...). Пси-поле (мод Psi Zone) ранит военных, Монолит к нему невосприимчив. Права VPP: окно — MenuBots, команды — Bots:Admin. Файл: profiles/Bots/bots.json.");
 	}
@@ -663,6 +667,7 @@ class MenuBots extends AdminHudSubMenu
 		Put(m_EdMutants, g.MutantClasses);
 		Put(m_EdPsi, Num(g.PsiDamage));
 		Put(m_EdBullet, Num(g.BulletDamage));
+		Put(m_EdFlash, Num(g.FlashSeconds));
 		m_EdFight = g.FightEachOther;
 		UpdateFightButton();
 	}
@@ -928,6 +933,7 @@ class MenuBots extends AdminHudSubMenu
 			g.MutantClasses = Val(m_EdMutants);
 			g.PsiDamage = FloatOf(m_EdPsi, 2);
 			g.BulletDamage = FloatOf(m_EdBullet, 40);
+			g.FlashSeconds = FloatOf(m_EdFlash, 40);
 			string gJson;
 			JsonSerializer gjs = new JsonSerializer();
 			gjs.WriteToString(g, false, gJson);
