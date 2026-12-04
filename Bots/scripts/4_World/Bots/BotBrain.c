@@ -272,6 +272,8 @@ class BotBrain : Managed
 			if (NextWaypoint(pos, wp))
 			{
 				vector toWp = wp - pos;
+				float flatWp = Math.Max(0.5, BotsUtil.Dist2D(pos, wp));
+				m_WpSlope = Math.Clamp(toWp[1] / flatWp, -1.2, 1.2);   // stairs, a ramp: up or down
 				wantYaw = KeepApart(pos, toWp.VectorToAngles()[0], dt);
 				turn = true;
 				// a wall / fence right ahead: walk round it
@@ -499,7 +501,7 @@ class BotBrain : Managed
 			float d = vector.Distance(m_Bot.GetPosition(), pb.GetPosition());
 			if (d > m_Aggro || d >= bestDist)
 				continue;
-			if (d > 12 && !CanSee(pb))
+			if (!Hears(pb, d) && !CanSee(pb))
 				continue;
 			best = pb;
 			bestDist = d;
@@ -703,7 +705,99 @@ class BotBrain : Managed
 
 	// a ray from the eyes to the chest. The bot's own helmet / hood / weapon are stepped over (the ray started
 	// inside the head and hit them, so nobody was ever «seen» farther than a few metres)
+	// steps close by: on the same floor only (not on the roof above, not behind a floor), and a player
+	// crouching or lying is heard much closer
+	protected bool Hears(PlayerBase pb, float d)
+	{
+		float dy = Math.AbsFloat(pb.GetPosition()[1] - m_Bot.GetPosition()[1]);
+		if (dy > 2.0)
+			return false;
+		float range = 12;
+		if (pb.IsPlayerInStance(DayZPlayerConstants.STANCEMASK_PRONE | DayZPlayerConstants.STANCEMASK_RAISEDPRONE))
+			range = 3;
+		else if (pb.IsPlayerInStance(DayZPlayerConstants.STANCEMASK_CROUCH | DayZPlayerConstants.STANCEMASK_RAISEDCROUCH))
+			range = 6;
+		if (d > range)
+			return false;
+		// a wall between: steps are heard only half as far
+		if (d > range * 0.5 && Blocks(EyePos(), pb.GetPosition() + Vector(0, 1.0, 0)))
+			return false;
+		return true;
+	}
+
+	// seeing = the view ray is free AND no wall / roof / floor of a building in the way (the view ray alone
+	// passes through some roofs and floors of the map's buildings)
 	protected bool CanSee(EntityAI t)
+	{
+		if (!CanSeeView(t))
+			return false;
+		return !BuildingBetween(t);
+	}
+
+	protected bool BuildingBetween(EntityAI t)
+	{
+		vector to = AimPoint(t);
+		vector from = EyePos();
+		vector dir = vector.Direction(from, to).Normalized();
+		from = from + dir * 0.4;
+		for (int tries = 0; tries < 6; tries++)
+		{
+			if (vector.Distance(from, to) < 0.5)
+				return false;
+			vector contact;
+			if (!SolidHit(from, to, t, contact))
+				return false;
+			if (vector.Distance(contact, to) < 0.7)
+				return false;                    // touches the target itself (a wall he leans on)
+			// how thick is it: a window pane is a few centimetres, a wall / roof / floor is more
+			vector backFrom = contact + dir * 0.25;
+			vector back;
+			if (!SolidHit(backFrom, contact - dir * 0.02, t, back))
+				return true;                     // solid all the way through 25 cm: a wall
+			if (vector.Distance(back, contact) > 0.06)
+				return true;
+			from = contact + dir * 0.1;          // thin glass: looks on through it
+		}
+		return true;
+	}
+
+	// the first solid thing of the geometry between two points (people, animals, loot, cars and the bot's
+	// own gear do not count)
+	protected bool SolidHit(vector from, vector to, EntityAI t, out vector contact)
+	{
+		for (int tries = 0; tries < 4; tries++)
+		{
+			vector contactDir;
+			int component;
+			set<Object> hits = new set<Object>();
+			if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
+				return false;
+			bool solid = false;
+			for (int i = 0; i < hits.Count(); i++)
+			{
+				Object o = hits.Get(i);
+				if (!o)
+					continue;
+				if (o == t)
+					return false;
+				EntityAI e = EntityAI.Cast(o);
+				if (e && (e.GetHierarchyRoot() == t || e.GetHierarchyRoot() == m_Bot))
+					continue;
+				if (o.IsMan() || DayZCreature.Cast(o) || o.IsInherited(ItemBase) || o.IsTransport() || o.IsBush())
+					continue;
+				solid = true;
+			}
+			if (solid)
+				return true;
+			vector dir = vector.Direction(from, to).Normalized();
+			from = contact + dir * 0.1;
+			if (vector.Distance(from, to) < 0.2)
+				return false;
+		}
+		return false;
+	}
+
+	protected bool CanSeeView(EntityAI t)
 	{
 		vector to = AimPoint(t);
 		vector from = EyePos();
@@ -1877,6 +1971,8 @@ class BotBrain : Managed
 		return true;
 	}
 
+	float m_WpSlope;
+
 	protected bool Blocked(float yaw)
 	{
 		vector dir = Vector(yaw, 0, 0).AnglesToVector();
@@ -1888,8 +1984,9 @@ class BotBrain : Managed
 			float height = 0.5;
 			if (h == 1)
 				height = 1.2;
-			vector from = base + Vector(0, height, 0) + dir * 0.3;
-			vector to = from + dir * 1.4;
+			// on stairs the rays go up / down along the steps (else every step is «a wall»)
+			vector from = base + Vector(0, height + m_WpSlope * 0.3, 0) + dir * 0.3;
+			vector to = from + dir * 1.4 + Vector(0, m_WpSlope * 1.4, 0);
 			vector contact;
 			vector contactDir;
 			int component;
