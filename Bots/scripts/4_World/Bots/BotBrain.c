@@ -123,9 +123,9 @@ class BotBrain : Managed
 		m_ThinkIn = Math.RandomFloat(0, THINK_TIME);
 		if (!s_Filter)
 		{
-			// the same filter the big AI mods use: everything walkable, no swimming / climbing / crawling
+			// everything walkable, over fences and low walls too; no swimming / crawling
 			s_Filter = new PGFilter();
-			int excl = PGPolyFlags.DISABLED | PGPolyFlags.SWIM | PGPolyFlags.SWIM_SEA | PGPolyFlags.JUMP | PGPolyFlags.CLIMB | PGPolyFlags.CRAWL | PGPolyFlags.CROUCH;
+			int excl = PGPolyFlags.DISABLED | PGPolyFlags.SWIM | PGPolyFlags.SWIM_SEA | PGPolyFlags.JUMP_DOWN | PGPolyFlags.CRAWL | PGPolyFlags.CROUCH;   // fences and low walls: over them (the bot vaults / climbs)
 			s_Filter.SetFlags(PGPolyFlags.ALL, excl, PGPolyFlags.NONE);
 		}
 	}
@@ -257,8 +257,13 @@ class BotBrain : Managed
 				if (m_FeelIn <= 0)
 				{
 					m_FeelIn = 0.25;
-					if (m_AvoidFor <= 0 && Blocked(wantYaw))
-						StartAvoid(wantYaw);
+					if (m_AvoidFor <= 0 && m_DoorWait <= 0)
+					{
+						if (OpenDoorAhead(wantYaw))
+							m_DoorWait = 0.9;                // the door swings open: wait
+						else if (Blocked(wantYaw) && !TryClimb(wantYaw))
+							StartAvoid(wantYaw);
+					}
 				}
 				if (m_AvoidFor > 0)
 				{
@@ -274,6 +279,13 @@ class BotBrain : Managed
 			}
 		}
 
+		if (m_DoorWait > 0)
+		{
+			m_DoorWait -= dt;
+			speed = 0;
+		}
+		if (m_ClimbWait > 0)
+			m_ClimbWait -= dt;
 		Aim(hic, dt, turn, wantYaw, pitch, wantPitch);
 		// first turn, then walk (otherwise they walk sideways into walls)
 		if (turn && Math.AbsFloat(m_AimErrYaw) > 45 && !raise)
@@ -1207,6 +1219,70 @@ class BotBrain : Managed
 	}
 
 	// something solid at knee or chest height right ahead
+	float m_DoorWait;
+	float m_ClimbWait;
+
+	// a closed door right ahead (not locked): open it, like a player does
+	protected bool OpenDoorAhead(float yaw)
+	{
+		vector dir = Vector(yaw, 0, 0).AnglesToVector();
+		dir[1] = 0;
+		dir.Normalize();
+		vector from = m_Bot.GetPosition() + Vector(0, 1.2, 0) + dir * 0.2;
+		vector to = from + dir * 1.8;
+		vector contact;
+		vector contactDir;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectView, 0.0))
+			return false;
+		for (int i = 0; i < hits.Count(); i++)
+		{
+			Building house = Building.Cast(hits.Get(i));
+			if (!house)
+				continue;
+			int door = house.GetDoorIndex(component);
+			if (door < 0 || house.IsDoorOpen(door) || house.IsDoorOpening(door) || house.IsDoorLocked(door))
+				return false;
+			house.OpenDoor(door);
+			return true;
+		}
+		return false;
+	}
+
+	// a fence / low wall / box ahead: vault over it or climb on it (up to 2.75 m), like a player does
+	protected bool TryClimb(float yaw)
+	{
+		if (m_ClimbWait > 0)
+			return false;
+		m_ClimbWait = 2;
+		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE || m_Bot.IsSwimming())
+			return false;
+		// only facing the obstacle (the test looks straight ahead)
+		if (Math.AbsFloat(BotsUtil.AngleDiff(yaw, m_Bot.GetOrientation()[0])) > 30)
+			return false;
+		SHumanCommandClimbSettings hcls = m_Bot.GetDayZPlayerType().CommandClimbSettingsW();
+		hcls.m_fFwMaxDistance = 2.0;
+		hcls.m_fBackwardsCheckDist = 0;
+		SHumanCommandClimbResult climbRes = new SHumanCommandClimbResult();
+		HumanCommandClimb.DoPerformClimbTest(m_Bot, climbRes, 0);
+		if (!climbRes.m_bIsClimb && !climbRes.m_bIsClimbOver)
+			return false;
+		int climbType = -1;
+		if (climbRes.m_fClimbHeight < 1.1)
+			climbType = 0;
+		else if (climbRes.m_fClimbHeight < 1.7)
+			climbType = 1;
+		else if (climbRes.m_fClimbHeight < 2.75)
+			climbType = 2;
+		if (climbType < 0)
+			return false;
+		m_Bot.StartCommand_Climb(climbRes, climbType);
+		m_Bot.StopHandEvent();
+		m_StanceIdx = -1;
+		return true;
+	}
+
 	protected bool Blocked(float yaw)
 	{
 		vector dir = Vector(yaw, 0, 0).AnglesToVector();
@@ -1434,6 +1510,12 @@ class BotBrain : Managed
 	{
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn || m_ReloadIn >= 0 || !m_Target)
+			return;
+		// only with the weapon up and the body turned to the target (no shots over the shoulder / with the back)
+		if (!m_Bot.IsRaised())
+			return;
+		vector toFoe = AimPoint(m_Target) - m_Bot.GetPosition();
+		if (Math.AbsFloat(BotsUtil.AngleDiff(toFoe.VectorToAngles()[0], m_Bot.GetOrientation()[0])) > 15)
 			return;
 		bool aimed = Math.AbsFloat(m_AimErrYaw) < 6;
 		if (!aimed && m_AimingFor < 1.5)
