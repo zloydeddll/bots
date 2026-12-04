@@ -1336,6 +1336,39 @@ class BotBrain : Managed
 	// eyes to the aim point (with the spread of its accuracy), the damage of the real cartridge on what it hits,
 	// and the players near hear the shot of the weapon and see the muzzle flash.
 	int m_MagLeft = -1;
+	float m_FriendInWay;
+
+	// a friend keeps standing on the line of fire: 3-5 m to the side
+	protected void StepAside()
+	{
+		vector pos = m_Bot.GetPosition();
+		vector fwd = vector.Direction(pos, m_LastSeenPos);
+		fwd[1] = 0;
+		fwd.Normalize();
+		vector side = Vector(fwd[2], 0, -fwd[0]);
+		if (Math.RandomFloat01() < 0.5)
+			side = side * -1;
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		for (int k = 0; k < 2; k++)
+		{
+			vector cand = pos + side * Math.RandomFloat(3, 5);
+			cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+			bool ok = true;
+			if (world)
+			{
+				vector onMesh;
+				ok = world.SampleNavmeshPosition(cand, 1.5, s_Filter, onMesh);
+				if (ok)
+					cand = onMesh;
+			}
+			if (ok)
+			{
+				GoTo(cand, BotTactic.HOLD);
+				return;
+			}
+			side = side * -1;
+		}
+	}
 
 	protected void Shoot(float dt)
 	{
@@ -1355,8 +1388,21 @@ class BotBrain : Managed
 			m_ReloadIn = Math.RandomFloat(2.5, 4);
 			return;
 		}
+		if (!FireShot(wpn))
+		{
+			// a friend is in the way: wait a bit, look for another place to shoot from
+			NewOffset();
+			m_FireIn = 0.5;
+			m_FriendInWay += 0.5;
+			if (m_FriendInWay >= 1.5 && m_Tactic != BotTactic.MOVE && m_Tactic != BotTactic.HIDE)
+			{
+				m_FriendInWay = 0;
+				StepAside();
+			}
+			return;
+		}
+		m_FriendInWay = 0;
 		m_MagLeft--;
-		FireShot(wpn);
 		NewOffset();
 
 		if (m_Role == BotsRoleId.SNIPER)
@@ -1407,14 +1453,20 @@ class BotBrain : Managed
 		return "Bullet_762x39";
 	}
 
-	protected void FireShot(Weapon_Base wpn)
+	// a bot of the same faction stands on the line of fire: no shot (otherwise they shoot each other)
+	protected bool IsFriend(EntityAI e)
+	{
+		PlayerBase pb = PlayerBase.Cast(e);
+		if (!pb || pb == m_Bot)
+			return false;
+		BotBrain other = pb.Bots_GetBrain();
+		return other && other.m_Faction == m_Faction;
+	}
+
+	// false = no shot this time (a friend is in the way)
+	protected bool FireShot(Weapon_Base wpn)
 	{
 		string ammo = AmmoOf(wpn);
-
-		// the sound and the flash for the players
-		ScriptRPC rpc = new ScriptRPC();
-		rpc.Write(ammo);
-		rpc.Send(m_Bot, BOTS_SHOT_RPC, false, null);
 
 		// the bullet
 		vector from = EyePos();
@@ -1426,32 +1478,41 @@ class BotBrain : Managed
 		vector contactDir;
 		int component;
 		set<Object> hits = new set<Object>();
-		if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectFire, 0.0))
-			return;
-		for (int i = 0; i < hits.Count(); i++)
+		EntityAI victim = null;
+		if (DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectFire, 0.0))
 		{
-			Object o = hits.Get(i);
-			if (!o)
-				continue;
-			EntityAI hitEnt = EntityAI.Cast(o);
-			if (hitEnt && hitEnt.GetHierarchyRoot() == m_Bot)
-				continue;                                  // own gear
-			EntityAI victim = null;
-			if (hitEnt)
-				victim = hitEnt.GetHierarchyRoot();
-			if (!victim || !victim.IsAlive())
-				return;                                    // a wall, a tree...: the bullet stops there
-			if (!victim.IsMan() && !DayZCreature.Cast(victim))
-				return;
-			float coef = 0.4;
-			BotsServer dmgSrv = BotsServer.Get();
-			if (dmgSrv)
-				coef = dmgSrv.Global().BulletDamage / 100.0;
-			if (coef <= 0)
-				return;
-			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
-			return;
+			for (int i = 0; i < hits.Count(); i++)
+			{
+				Object o = hits.Get(i);
+				if (!o)
+					continue;
+				EntityAI hitEnt = EntityAI.Cast(o);
+				if (hitEnt && hitEnt.GetHierarchyRoot() == m_Bot)
+					continue;                              // own gear
+				if (hitEnt)
+					victim = hitEnt.GetHierarchyRoot();
+				break;                                     // the first thing on the way stops the bullet
+			}
 		}
+		if (victim && victim.IsAlive() && IsFriend(victim))
+			return false;
+
+		// the sound and the flash for the players
+		ScriptRPC rpc = new ScriptRPC();
+		rpc.Write(ammo);
+		rpc.Send(m_Bot, BOTS_SHOT_RPC, false, null);
+
+		if (!victim || !victim.IsAlive() || victim == m_Bot)
+			return true;                                   // a wall, a tree...
+		if (!victim.IsMan() && !DayZCreature.Cast(victim))
+			return true;
+		float coef = 0.4;
+		BotsServer dmgSrv = BotsServer.Get();
+		if (dmgSrv)
+			coef = dmgSrv.Global().BulletDamage / 100.0;
+		if (coef > 0)
+			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
+		return true;
 	}
 
 	// where the bullet lands on the body: mostly the chest, sometimes the head (more often for a good shot)
