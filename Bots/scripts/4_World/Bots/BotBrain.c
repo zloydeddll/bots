@@ -8,6 +8,16 @@ class BotBrainState
 	static const int COMBAT = 1;
 };
 
+// what a fighting bot is doing besides shooting
+class BotTactic
+{
+	static const int NONE = 0;     // stands and shoots / goes after the enemy
+	static const int MOVE = 1;     // runs to a place (cover, hiding spot, the sniper's position)
+	static const int COVER = 2;    // behind cover: ducks, stands up, fires a few shots, ducks again
+	static const int HIDE = 3;     // badly hurt: hides where the enemy cannot see him, bandages a bit
+	static const int HOLD = 4;     // the sniper on his position behind the others
+};
+
 class BotBrain : Managed
 {
 	static const float TURN_SPEED = 320;     // degrees per second the aim may turn
@@ -64,6 +74,23 @@ class BotBrain : Managed
 	float m_AimErrYaw = 180;
 	float m_AimErrPitch = 90;
 	float m_AimingFor;
+
+	// tactics: cover, hiding when hurt, the sniper's place behind the others
+	static const float LOW_HEALTH = 0.35;    // part of the health: below it the bot runs to hide
+	int m_Tactic;
+	int m_TacticAfter;                       // what MOVE turns into on arrival
+	vector m_TacticPos;
+	bool m_TacticPlanned;
+	float m_TacticIn;                        // the next search for a place
+	float m_MoveFor;
+	float m_PhaseFor;                        // in cover: what is left of this peek / duck
+	bool m_PeekUp;
+	float m_UnseenUp;
+	float m_CoverCheckIn;
+	float m_HideFor;
+	float m_HoldBlind;
+	bool m_Hurt;                             // has run to hide (again only after healing)
+	bool m_Crouched;
 
 	// shooting
 	float m_FireIn;
@@ -136,11 +163,32 @@ class BotBrain : Managed
 		bool pitch = false;
 		bool walking = false;
 
+		bool crouch = false;
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
+			Tactics(dt, pos);
 			vector aimAt = AimPoint(m_Target);
 			float dist = vector.Distance(pos, aimAt);
-			if (m_Sees && dist <= m_Range)
+			if (m_Tactic == BotTactic.MOVE)
+			{
+				// run to the cover / hiding spot / sniper position, the gun down (faster)
+				if (!m_TacticPlanned)
+				{
+					m_TacticPlanned = true;
+					PlanPath(m_TacticPos);
+				}
+				walking = true;
+				speed = 2;
+			}
+			else if (m_Tactic == BotTactic.HIDE || (m_Tactic == BotTactic.COVER && !m_PeekUp))
+			{
+				// down behind the cover, facing the enemy
+				crouch = true;
+				vector toFoe = m_LastSeenPos - pos;
+				wantYaw = toFoe.VectorToAngles()[0];
+				turn = true;
+			}
+			else if (m_Sees && dist <= m_Range)
 			{
 				// stand and shoot
 				raise = true;
@@ -153,6 +201,14 @@ class BotBrain : Managed
 				wantPitch = Math.Atan2(toShot[1], flat) * Math.RAD2DEG;
 				pitch = true;
 				m_Path.Clear();
+			}
+			else if (m_Tactic == BotTactic.COVER || m_Tactic == BotTactic.HOLD)
+			{
+				// up in the cover / on the position, the enemy not in sight: look where he was
+				raise = m_Tactic == BotTactic.COVER;
+				vector toLast = m_LastSeenPos - pos;
+				wantYaw = toLast.VectorToAngles()[0];
+				turn = true;
 			}
 			else if (m_Role != BotsRoleId.SNIPER && BotsUtil.Dist2D(pos, m_LastSeenPos) > 2)
 			{
@@ -223,6 +279,9 @@ class BotBrain : Managed
 			speed = 0;
 		CheckStuck(dt, speed, wantYaw);
 
+		if (crouch)
+			raise = false;
+		ApplyStance(crouch);
 		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
 		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, 0);
@@ -293,6 +352,7 @@ class BotBrain : Managed
 		string line = "[Bots] diag camp " + m_CampId + " role " + m_Role + " state " + m_State + " nearestPlayer " + Math.Round(nearest) + "m aggro " + m_Aggro;
 		line += " target " + tgt + " " + Math.Round(td) + "m sees=" + B(m_Sees) + " wantRaise=" + B(raise) + " raised=" + B(m_Bot.IsRaised());
 		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
+		line += " tactic " + m_Tactic + " crouched=" + B(m_Crouched) + " hp " + Math.Round(m_Bot.GetHealth("", "Health"));
 		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn;
 		Print(line);
 	}
@@ -500,6 +560,11 @@ class BotBrain : Managed
 		m_SinceSeen = 0;
 		m_Sees = CanSee(t);
 		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
+		if (m_Tactic != BotTactic.HIDE && !(m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE))
+		{
+			m_Tactic = BotTactic.NONE;
+			m_TacticIn = Math.RandomFloat(0.5, 2.0);
+		}
 		m_AimingFor = 0;
 		m_Path.Clear();
 		NewOffset();
@@ -539,6 +604,7 @@ class BotBrain : Managed
 
 	protected void DropTarget()
 	{
+		m_Tactic = BotTactic.NONE;
 		m_Target = null;
 		m_Sees = false;
 		m_State = BotBrainState.PATROL;
@@ -614,6 +680,362 @@ class BotBrain : Managed
 			from = contact + dir * 0.25;
 		}
 		return false;
+	}
+
+	// ---------------------------------------------------------------- tactics
+
+	protected void Tactics(float dt, vector pos)
+	{
+		m_TacticIn -= dt;
+		float maxHp = m_Bot.GetMaxHealth("", "Health");
+		float hp = m_Bot.GetHealth("", "Health");
+		float frac = 1;
+		if (maxHp > 0)
+			frac = hp / maxHp;
+		float foeDist = BotsUtil.Dist2D(pos, m_Target.GetPosition());
+
+		// badly hurt: run where the enemy cannot see, sit there a while
+		bool hiding = m_Tactic == BotTactic.HIDE || (m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE);
+		if (!m_Hurt && !hiding && frac < LOW_HEALTH && m_TacticIn <= 0)
+		{
+			m_TacticIn = 4;
+			vector hideAt;
+			if (FindCover(true, hideAt))
+			{
+				m_Hurt = true;
+				GoTo(hideAt, BotTactic.HIDE);
+				return;
+			}
+		}
+
+		if (m_Tactic == BotTactic.MOVE)
+		{
+			m_MoveFor += dt;
+			bool arrived = BotsUtil.Dist2D(pos, m_TacticPos) < 1.3 || (m_TacticPlanned && m_Path.Count() == 0);
+			if (arrived)
+			{
+				Arrive(m_TacticAfter);
+			}
+			else if (m_MoveFor > 15)
+			{
+				m_Tactic = BotTactic.NONE;    // could not get there
+				m_TacticIn = 5;
+			}
+			else if (m_TacticAfter != BotTactic.HIDE && m_Sees && foeDist < 12)
+			{
+				m_Tactic = BotTactic.NONE;    // the enemy is right here: fight
+				m_TacticIn = 6;
+			}
+			return;
+		}
+
+		if (m_Tactic == BotTactic.HIDE)
+		{
+			m_HideFor -= dt;
+			if (frac < 0.6)
+				m_Bot.AddHealth("", "Health", 1.5 * dt);    // bandages himself a bit
+			if (m_HideFor <= 0 || foeDist < 5)
+			{
+				m_Tactic = BotTactic.NONE;
+				m_TacticIn = 0.5;
+				if (frac >= 0.5)
+					m_Hurt = false;
+			}
+			return;
+		}
+
+		if (m_Tactic == BotTactic.COVER)
+		{
+			m_PhaseFor -= dt;
+			if (m_PhaseFor <= 0)
+			{
+				m_PeekUp = !m_PeekUp;
+				if (m_PeekUp)
+					m_PhaseFor = Math.RandomFloat(2.0, 4.0);
+				else
+					m_PhaseFor = Math.RandomFloat(1.2, 2.5);
+			}
+			if (m_PeekUp && !m_Sees)
+				m_UnseenUp += dt;
+			else
+				m_UnseenUp = 0;
+			m_CoverCheckIn -= dt;
+			bool leave = m_UnseenUp > 4 || foeDist < 6;
+			if (!leave && m_CoverCheckIn <= 0)
+			{
+				// the enemy went round: this cover no longer hides
+				m_CoverCheckIn = 2;
+				if (!Blocks(FoeEye(), pos + Vector(0, 0.9, 0)))
+					leave = true;
+			}
+			if (leave)
+			{
+				m_Tactic = BotTactic.NONE;
+				m_TacticIn = 0.5;
+			}
+			return;
+		}
+
+		if (m_Tactic == BotTactic.HOLD)
+		{
+			if (m_Sees)
+				m_HoldBlind = 0;
+			else
+				m_HoldBlind += dt;
+			if (m_HoldBlind > 12)
+			{
+				m_Tactic = BotTactic.NONE;    // nothing to see from here: another position
+				m_TacticIn = 0;
+			}
+			return;
+		}
+
+		// NONE: look for a place now and then
+		if (m_TacticIn > 0)
+			return;
+		vector place;
+		if (m_Role == BotsRoleId.SNIPER)
+		{
+			m_TacticIn = 10;
+			if (foeDist < 15)
+				return;
+			if (FindSniperSpot(place))
+			{
+				if (BotsUtil.Dist2D(pos, place) > 4)
+					GoTo(place, BotTactic.HOLD);
+				else
+					Arrive(BotTactic.HOLD);
+			}
+			return;
+		}
+		m_TacticIn = 6;
+		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
+			return;
+		if (FindCover(false, place))
+			GoTo(place, BotTactic.COVER);
+	}
+
+	protected void GoTo(vector place, int after)
+	{
+		m_Tactic = BotTactic.MOVE;
+		m_TacticAfter = after;
+		m_TacticPos = place;
+		m_TacticPlanned = false;
+		m_MoveFor = 0;
+		m_Path.Clear();
+	}
+
+	protected void Arrive(int tactic)
+	{
+		m_Tactic = tactic;
+		m_Path.Clear();
+		m_PeekUp = false;
+		m_PhaseFor = Math.RandomFloat(0.8, 1.5);
+		m_UnseenUp = 0;
+		m_CoverCheckIn = 2;
+		m_HoldBlind = 0;
+		m_HideFor = Math.RandomFloat(15, 25);
+	}
+
+	// crouched behind cover / standing up
+	protected void ApplyStance(bool crouch)
+	{
+		HumanCommandMove cm = m_Bot.GetCommand_Move();
+		if (!cm || crouch == m_Crouched)
+			return;
+		m_Crouched = crouch;
+		if (crouch)
+		{
+			cm.ForceStance(DayZPlayerConstants.STANCEIDX_CROUCH);
+		}
+		else
+		{
+			cm.ForceStance(-1);
+			cm.ForceStanceUp(DayZPlayerConstants.STANCEIDX_ERECT);
+		}
+	}
+
+	// where the enemy looks from
+	protected vector FoeEye()
+	{
+		Human hum = Human.Cast(m_Target);
+		if (hum)
+		{
+			int head = hum.GetBoneIndexByName("Head");
+			if (head >= 0)
+				return hum.GetBonePositionWS(head);
+			return m_Target.GetPosition() + Vector(0, 1.6, 0);
+		}
+		if (DayZCreature.Cast(m_Target))
+			return m_Target.GetPosition() + Vector(0, 1.0, 0);
+		return m_Target.GetPosition() + Vector(0, 1.5, 0);
+	}
+
+	// something solid (a wall, a car, a hill) between the two points; people and animals are no cover
+	protected bool Blocks(vector from, vector to)
+	{
+		vector dir = vector.Direction(from, to).Normalized();
+		vector start = from + dir * 0.5;              // out of the enemy's own head
+		vector contact;
+		vector contactDir;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(start, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectView, 0.0))
+			return false;
+		if (hits.Count() == 0)
+			return true;                              // the ground
+		for (int i = 0; i < hits.Count(); i++)
+		{
+			Object o = hits.Get(i);
+			if (!o || o.IsMan() || DayZCreature.Cast(o))
+				continue;
+			EntityAI e = EntityAI.Cast(o);
+			if (e && (e.GetHierarchyRoot() == m_Bot || e.GetHierarchyRoot() == m_Target))
+				continue;
+			return true;
+		}
+		return false;
+	}
+
+	// a place near the bot. Cover: crouched the enemy cannot see him, standing he sees the enemy.
+	// hide: not seen even standing, away from the enemy
+	protected bool FindCover(bool hide, out vector spot)
+	{
+		vector pos = m_Bot.GetPosition();
+		vector foePos = m_Target.GetPosition();
+		vector eye = FoeEye();
+		vector away = pos - foePos;
+		away[1] = 0;
+		away.Normalize();
+		array<float> radii = new array<float>();
+		if (hide)
+		{
+			radii.Insert(6);
+			radii.Insert(10);
+			radii.Insert(15);
+			radii.Insert(20);
+		}
+		else
+		{
+			radii.Insert(3);
+			radii.Insert(5);
+			radii.Insert(8);
+			radii.Insert(12);
+		}
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		bool found = false;
+		float best = -1000000;
+		foreach (float r : radii)
+		{
+			for (int k = 0; k < 12; k++)
+			{
+				float ang = k * 30 + Math.RandomFloat(-10, 10);
+				vector dir = Vector(ang, 0, 0).AnglesToVector();
+				dir[1] = 0;
+				dir.Normalize();
+				if (hide && vector.Dot(dir, away) < -0.2)
+					continue;                         // not towards the enemy
+				vector cand = pos + dir * r;
+				cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+				if (world)
+				{
+					vector onMesh;
+					if (!world.SampleNavmeshPosition(cand, 1.5, s_Filter, onMesh))
+						continue;
+					cand = onMesh;
+				}
+				float fd = BotsUtil.Dist2D(cand, foePos);
+				if (fd < 6)
+					continue;
+				if (!hide && fd > m_Range * 0.9)
+					continue;
+				if (!Blocks(eye, cand + Vector(0, 0.9, 0)))
+					continue;                         // crouched he would be seen
+				if (hide)
+				{
+					if (!Blocks(eye, cand + Vector(0, 1.6, 0)))
+						continue;
+				}
+				else if (Blocks(eye, cand + Vector(0, 1.55, 0)))
+				{
+					continue;                         // standing he could not shoot
+				}
+				float score = -r;
+				if (hide)
+					score = fd - r * 0.3;
+				if (score > best)
+				{
+					best = score;
+					spot = cand;
+					found = true;
+				}
+			}
+			if (found && !hide)
+				return true;                          // the nearest cover is the best
+		}
+		return found;
+	}
+
+	// the sniper: behind his camp mates (seen from the enemy), from where he still sees the enemy
+	protected bool FindSniperSpot(out vector spot)
+	{
+		vector centre = vector.Zero;
+		int mates = 0;
+		BotsServer srv = BotsServer.Get();
+		if (srv)
+		{
+			foreach (PlayerBase mate : srv.AliveBots())
+			{
+				if (!mate || mate == m_Bot)
+					continue;
+				BotBrain mb = mate.Bots_GetBrain();
+				if (!mb || mb.m_CampId != m_CampId || mb.m_Role == BotsRoleId.SNIPER)
+					continue;
+				centre = centre + mate.GetPosition();
+				mates++;
+			}
+		}
+		if (mates > 0)
+			centre = centre * (1.0 / mates);
+		else
+			centre = m_Home;
+		vector foePos = m_Target.GetPosition();
+		vector back = centre - foePos;
+		back[1] = 0;
+		if (back.Length() < 1)
+			back = m_Bot.GetPosition() - foePos;
+		back[1] = 0;
+		back.Normalize();
+		vector side = Vector(-back[2], 0, back[0]);
+		vector eye = FoeEye();
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		bool found = false;
+		for (int t = 0; t < 8; t++)
+		{
+			vector cand = centre + back * Math.RandomFloat(12, 25) + side * Math.RandomFloat(-10, 10);
+			cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+			if (world)
+			{
+				vector onMesh;
+				if (!world.SampleNavmeshPosition(cand, 3, s_Filter, onMesh))
+					continue;
+				cand = onMesh;
+			}
+			float fd = BotsUtil.Dist2D(cand, foePos);
+			if (fd > m_Range * 0.9 || fd < 15)
+				continue;
+			if (!found)
+			{
+				spot = cand;                          // at least behind the others
+				found = true;
+			}
+			if (!Blocks(eye, cand + Vector(0, 1.5, 0)))
+			{
+				spot = cand;                          // and the enemy in sight
+				return true;
+			}
+		}
+		return found;
 	}
 
 	// ---------------------------------------------------------------- walking
