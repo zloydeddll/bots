@@ -306,7 +306,7 @@ class BotDog : Managed
 		{
 			Object o = hits.Get(i);
 			if (!o)
-				return true;              // the ground / the terrain
+				continue;                 // the ground (a slope) is no wall
 			if (o.IsMan() || DayZCreature.Cast(o))
 				continue;
 			if (o.IsInherited(ItemBase))
