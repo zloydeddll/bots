@@ -81,6 +81,9 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdDespawnDist;
 	protected EditBoxWidget m_EdCorpse;
 	protected EditBoxWidget m_EdForget;
+	protected EditBoxWidget m_EdMutantRange;
+	protected EditBoxWidget m_EdMutants;
+	protected EditBoxWidget m_EdPsi;
 	protected ButtonWidget m_BtnFight;
 	protected ButtonWidget m_BtnSaveCommon;
 	protected bool m_EdFight = true;
@@ -353,6 +356,9 @@ class MenuBots extends AdminHudSubMenu
 		m_EdDespawnDist = null;
 		m_EdCorpse = null;
 		m_EdForget = null;
+		m_EdMutantRange = null;
+		m_EdMutants = null;
+		m_EdPsi = null;
 		m_BtnFight = null;
 		m_BtnSaveCommon = null;
 		m_Built = -1;
@@ -440,11 +446,17 @@ class MenuBots extends AdminHudSubMenu
 		m_EdCorpse = MkEdit(lw, 0.22, 0.12, 0.05);
 		MkLabel(true, "Бросают цель дальше (× «нападают»)", 0.0, 0.29, lw, 0.05);
 		m_EdForget = MkEdit(lw, 0.29, 0.12, 0.05);
-		m_BtnFight = MkButton(true, "", 0.0, 0.37, 0.52, 0.05);
-		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.45, 0.52, 0.06);
-		MultilineTextWidget hint = MkText(0.0, 0.54, 0.8, 0.3);
+		MkLabel(true, "Стреляют в мутантов ближе, м (0 — нет)", 0.0, 0.36, lw, 0.05);
+		m_EdMutantRange = MkEdit(lw, 0.36, 0.12, 0.05);
+		MkLabel(true, "Мутанты (слова в классе)", 0.0, 0.43, lw, 0.05);
+		m_EdMutants = MkLongEdit(lw, 0.43, 0.6, 0.08);
+		MkLabel(true, "Пси-урон военным, HP/с", 0.0, 0.53, lw, 0.05);
+		m_EdPsi = MkEdit(lw, 0.53, 0.12, 0.05);
+		m_BtnFight = MkButton(true, "", 0.0, 0.61, 0.52, 0.05);
+		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.68, 0.52, 0.06);
+		MultilineTextWidget hint = MkText(0.0, 0.76, 1.0, 0.2);
 		if (hint)
-			hint.SetText("Права VPP: окно — MenuBots, команды — Bots:Admin. Живые боты исчезают, когда рядом с лагерем нет игроков (сервер не тратит силы), и снова появляются при приближении. Настройки хранятся в profiles/Bots/bots.json.");
+			hint.SetText("Заражённых боты бьют всегда, других существ — если в имени класса есть одно из слов (Wolf, Bear, Bloodsucker...). Пси-поле (мод Psi Zone) ранит военных, Монолит к нему невосприимчив. Права VPP: окно — MenuBots, команды — Bots:Admin. Файл: profiles/Bots/bots.json.");
 	}
 
 	// ---------------------------------------------------------------- data
@@ -653,6 +665,9 @@ class MenuBots extends AdminHudSubMenu
 		Put(m_EdDespawnDist, Num(g.DespawnDistance));
 		Put(m_EdCorpse, g.CorpseMinutes.ToString());
 		Put(m_EdForget, Num(g.ForgetDistance));
+		Put(m_EdMutantRange, Num(g.MutantRange));
+		Put(m_EdMutants, g.MutantClasses);
+		Put(m_EdPsi, Num(g.PsiDamage));
 		m_EdFight = g.FightEachOther;
 		UpdateFightButton();
 	}
@@ -915,6 +930,9 @@ class MenuBots extends AdminHudSubMenu
 			g.CorpseMinutes = IntOf(m_EdCorpse, 20);
 			g.ForgetDistance = FloatOf(m_EdForget, 1.6);
 			g.FightEachOther = m_EdFight;
+			g.MutantRange = FloatOf(m_EdMutantRange, 60);
+			g.MutantClasses = Val(m_EdMutants);
+			g.PsiDamage = FloatOf(m_EdPsi, 2);
 			string gJson;
 			JsonSerializer gjs = new JsonSerializer();
 			gjs.WriteToString(g, false, gJson);

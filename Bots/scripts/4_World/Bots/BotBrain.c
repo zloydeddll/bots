@@ -1,6 +1,6 @@
-// The brain of one bot (server only): walks around its camp, notices players who come close, attacks them.
-// It drives the character through the same input a player gives (HumanInputController overrides): move speed,
-// aim change, raise the weapon; shots go through the vanilla WeaponManager.Fire.
+// The brain of one bot (server only): walks around its camp, notices players (and mutants) who come close,
+// attacks them. It drives the character through the same input a player gives (HumanInputController overrides):
+// move speed, aim change, raise the weapon; shots go through the vanilla WeaponManager.Fire.
 
 class BotBrainState
 {
@@ -12,6 +12,8 @@ class BotBrain : Managed
 {
 	static const float TURN_SPEED = 320;     // degrees per second the aim may turn
 	static const float THINK_TIME = 0.3;
+	static int s_Reports;                    // diagnostics printed (a few, not for every bot)
+	static bool s_PathReported;
 
 	PlayerBase m_Bot;
 	int m_CampId;
@@ -31,14 +33,21 @@ class BotBrain : Managed
 	bool m_Sees;
 	float m_ThinkIn;
 	float m_KeepUpIn;
+	int m_ThinkCount;
 
-	// walking
+	// walking: a path over the navmesh (patrol point, or where the enemy was seen)
 	ref array<vector> m_Path = new array<vector>();
 	int m_PathIdx;
+	vector m_PathGoal;
+	float m_ReplanIn;
 	float m_WaitIn;
 	vector m_StuckPos;
 	float m_StuckCheckIn;
 	int m_StuckCount;
+	float m_FeelIn;
+	float m_AvoidFor;                        // > 0: walking round an obstacle in the direction m_AvoidYaw
+	float m_AvoidYaw;
+	bool m_NeedReplan;
 	static ref PGFilter s_Filter;
 
 	// aiming: the sign of the aim input is learned (if the aim goes the wrong way, the sign flips)
@@ -59,8 +68,9 @@ class BotBrain : Managed
 	// shooting
 	float m_FireIn;
 	int m_BurstLeft;
-	float m_ShotGap;
 	float m_ReloadIn = -1;
+	float m_BlockedFor;
+	bool m_FireReported;
 	vector m_Offset;
 
 	void BotBrain(PlayerBase bot, BotsCamp camp, int role, BotsRole cfg)
@@ -85,10 +95,10 @@ class BotBrain : Managed
 		m_ThinkIn = Math.RandomFloat(0, THINK_TIME);
 		if (!s_Filter)
 		{
+			// the same filter the big AI mods use: everything walkable, no swimming / climbing / crawling
 			s_Filter = new PGFilter();
-			int incl = PGPolyFlags.WALK | PGPolyFlags.DOOR | PGPolyFlags.INSIDE;
-			int excl = PGPolyFlags.DISABLED | PGPolyFlags.SWIM | PGPolyFlags.SWIM_SEA | PGPolyFlags.CLIMB | PGPolyFlags.CRAWL | PGPolyFlags.JUMP_OVER | PGPolyFlags.JUMP_DOWN;
-			s_Filter.SetFlags(incl, excl, 0);
+			int excl = PGPolyFlags.DISABLED | PGPolyFlags.SWIM | PGPolyFlags.SWIM_SEA | PGPolyFlags.JUMP | PGPolyFlags.CLIMB | PGPolyFlags.CRAWL | PGPolyFlags.CROUCH;
+			s_Filter.SetFlags(PGPolyFlags.ALL, excl, PGPolyFlags.NONE);
 		}
 	}
 
@@ -115,6 +125,7 @@ class BotBrain : Managed
 			Think();
 		}
 		m_SinceSeen += dt;
+		m_ReplanIn -= dt;
 
 		float speed = 0;
 		bool raise = false;
@@ -123,6 +134,7 @@ class BotBrain : Managed
 		bool turn = false;
 		float wantPitch = 0;
 		bool pitch = false;
+		bool walking = false;
 
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
@@ -140,51 +152,76 @@ class BotBrain : Managed
 				float flat = Math.Sqrt(toShot[0] * toShot[0] + toShot[2] * toShot[2]);
 				wantPitch = Math.Atan2(toShot[1], flat) * Math.RAD2DEG;
 				pitch = true;
-				if (dist < 6)
-					speed = 0;
+				m_Path.Clear();
 			}
-			else
+			else if (m_Role != BotsRoleId.SNIPER && BotsUtil.Dist2D(pos, m_LastSeenPos) > 2)
 			{
-				// go where it was seen last (snipers stay at the camp)
+				// go where it was seen last, along the navmesh (snipers stay at the camp)
+				if (m_Path.Count() == 0 || m_ReplanIn <= 0 || BotsUtil.Dist2D(m_PathGoal, m_LastSeenPos) > 3)
+					PlanPath(m_LastSeenPos);
+				walking = true;
+				speed = 2;
+				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 25)
+				{
+					speed = 1;
+					raise = true;
+				}
+			}
+			else if (m_Sees)
+			{
 				vector toSeen = m_LastSeenPos - pos;
-				float seenDist = BotsUtil.Dist2D(pos, m_LastSeenPos);
-				if (m_Role != BotsRoleId.SNIPER && seenDist > 2)
-				{
-					wantYaw = toSeen.VectorToAngles()[0];
-					turn = true;
-					speed = 2;
-					if (seenDist < 25)
-					{
-						speed = 1;
-						raise = true;
-					}
-				}
-				else if (m_Sees)
-				{
-					wantYaw = toSeen.VectorToAngles()[0];
-					turn = true;
-				}
+				wantYaw = toSeen.VectorToAngles()[0];
+				turn = true;
 			}
 		}
 		else
 		{
+			walking = true;
+			speed = 1;
+			if (BotsUtil.Dist2D(pos, m_Home) > m_Radius + 10)
+				speed = 2;       // back to the camp after a fight
+		}
+
+		if (walking)
+		{
+			if (m_NeedReplan && m_AvoidFor <= 0 && m_Path.Count() > 0)
+			{
+				m_NeedReplan = false;
+				PlanPath(m_PathGoal);
+			}
 			vector wp;
 			if (NextWaypoint(pos, wp))
 			{
 				vector toWp = wp - pos;
 				wantYaw = toWp.VectorToAngles()[0];
 				turn = true;
-				speed = 1;
-				if (BotsUtil.Dist2D(pos, m_Home) > m_Radius + 10)
-					speed = 2;       // back to the camp after a fight
+				// a wall / fence right ahead: walk round it
+				m_FeelIn -= dt;
+				if (m_FeelIn <= 0)
+				{
+					m_FeelIn = 0.25;
+					if (m_AvoidFor <= 0 && Blocked(wantYaw))
+						StartAvoid(wantYaw);
+				}
+				if (m_AvoidFor > 0)
+				{
+					m_AvoidFor -= dt;
+					wantYaw = m_AvoidYaw;
+					if (m_AvoidFor <= 0)
+						m_NeedReplan = true;  // a new path from where it stands now
+				}
+			}
+			else
+			{
+				speed = 0;
 			}
 		}
 
 		Aim(hic, dt, turn, wantYaw, pitch, wantPitch);
 		// first turn, then walk (otherwise they walk sideways into walls)
-		if (turn && Math.AbsFloat(m_AimErrYaw) > 50 && !raise)
+		if (turn && Math.AbsFloat(m_AimErrYaw) > 45 && !raise)
 			speed = 0;
-		CheckStuck(dt, speed);
+		CheckStuck(dt, speed, wantYaw);
 
 		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
@@ -199,11 +236,13 @@ class BotBrain : Managed
 		{
 			m_AimingFor = 0;
 			m_BurstLeft = 0;
+			m_BlockedFor = 0;
 		}
 		Reload(dt);
 	}
 
-	// no hunger, no thirst, never knocked out: they fight until killed
+	// no hunger, no thirst, never knocked out: they fight until killed. The psi field hurts the military,
+	// the Monolith does not feel it
 	protected void KeepUp()
 	{
 		m_Bot.SetHealth("", "Shock", m_Bot.GetMaxHealth("", "Shock"));
@@ -211,12 +250,22 @@ class BotBrain : Managed
 			m_Bot.GetStatEnergy().Set(m_Bot.GetStatEnergy().GetMax());
 		if (m_Bot.GetStatWater())
 			m_Bot.GetStatWater().Set(m_Bot.GetStatWater().GetMax());
+		#ifdef PSIZONE
+		if (m_Faction != BotsFactionId.MONOLITH)
+		{
+			float psi = PsiZoneApi.StrengthAt(m_Bot.GetPosition());
+			BotsServer psiSrv = BotsServer.Get();
+			if (psi > 0 && psiSrv && psiSrv.Global().PsiDamage > 0)
+				m_Bot.AddHealth("", "Health", -psiSrv.Global().PsiDamage * psi);
+		}
+		#endif
 	}
 
 	// ---------------------------------------------------------------- looking around
 
 	protected void Think()
 	{
+		m_ThinkCount++;
 		BotsServer srv = BotsServer.Get();
 		BotsGlobal g = null;
 		if (srv)
@@ -285,12 +334,61 @@ class BotBrain : Managed
 				bestDist = od;
 			}
 		}
+		// mutants and infected near the bot (looked for about once a second: a search around is not cheap)
+		if (!best && g && g.MutantRange > 0 && m_ThinkCount % 3 == 0)
+			best = FindMutant(g, bestDist);
 		if (best)
 		{
 			SetTarget(best);
 			if (srv)
 				srv.Alert(m_CampId, best, m_Bot);
 		}
+	}
+
+	protected EntityAI FindMutant(BotsGlobal g, float maxDist)
+	{
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(m_Bot.GetPosition(), g.MutantRange, objs, null);
+		array<string> keys = BotsUtil.List(g.MutantClasses);
+		EntityAI found = null;
+		float foundDist = maxDist;
+		foreach (Object o : objs)
+		{
+			EntityAI e = EntityAI.Cast(o);
+			if (!e || !e.IsAlive() || !IsMutant(e, keys))
+				continue;
+			float d = vector.Distance(m_Bot.GetPosition(), e.GetPosition());
+			if (d >= foundDist)
+				continue;
+			if (d > 15 && !CanSee(e))
+				continue;
+			found = e;
+			foundDist = d;
+		}
+		return found;
+	}
+
+	// infected always; animals / creatures whose class name has one of the words of «MutantClasses»
+	protected bool IsMutant(EntityAI e, array<string> keys)
+	{
+		#ifdef PSIZONE
+		if (PsiPhantom_Zombie.Cast(e))
+			return false;                // a psi phantom is the player's hallucination
+		#endif
+		if (DayZInfected.Cast(e))
+			return true;
+		if (!DayZCreature.Cast(e))
+			return false;
+		string type = e.GetType();
+		type.ToLower();
+		foreach (string key : keys)
+		{
+			string k = key;
+			k.ToLower();
+			if (k != "" && type.Contains(k))
+				return true;
+		}
+		return false;
 	}
 
 	bool IsValidTarget(EntityAI t)
@@ -324,6 +422,7 @@ class BotBrain : Managed
 		m_Sees = CanSee(t);
 		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
 		m_AimingFor = 0;
+		m_Path.Clear();
 		NewOffset();
 	}
 
@@ -338,15 +437,15 @@ class BotBrain : Managed
 		SetTarget(t);
 	}
 
-	// shot at: shoot back at once
+	// hit: shoot back at once (a player, a bot of the other faction or a mutant)
 	void OnHit(EntityAI source)
 	{
 		if (!source)
 			return;
-		EntityAI shooter = EntityAI.Cast(source.GetHierarchyRootPlayer());
+		EntityAI shooter = source.GetHierarchyRootPlayer();
 		if (!shooter)
-			shooter = source;
-		if (shooter == m_Bot)
+			shooter = source.GetHierarchyRoot();
+		if (!shooter || shooter == m_Bot)
 			return;
 		if (!IsValidTarget(shooter))
 			return;
@@ -388,55 +487,72 @@ class BotBrain : Managed
 			spine = creature.GetBoneIndexByName("Spine3");
 		if (spine >= 0)
 			return t.GetBonePositionWS(spine);
+		if (creature)
+			return t.GetPosition() + Vector(0, 0.6, 0);
 		return t.GetPosition() + Vector(0, 1.2, 0);
 	}
 
+	// a ray from the eyes to the chest. The bot's own helmet / hood / weapon are stepped over (the ray started
+	// inside the head and hit them, so nobody was ever «seen» farther than a few metres)
 	protected bool CanSee(EntityAI t)
 	{
-		vector from = EyePos();
 		vector to = AimPoint(t);
-		vector contact;
-		vector contactDir;
-		int component;
-		set<Object> hits = new set<Object>();
-		bool hit = DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectView, 0.0);
-		if (!hit)
-			return true;
-		for (int i = 0; i < hits.Count(); i++)
+		vector from = EyePos();
+		vector dir = vector.Direction(from, to).Normalized();
+		from = from + dir * 0.4;
+		for (int tries = 0; tries < 4; tries++)
 		{
-			Object o = hits.Get(i);
-			if (!o)
-				continue;
-			if (o == t)
+			vector contact;
+			vector contactDir;
+			int component;
+			set<Object> hits = new set<Object>();
+			bool hit = DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectView, 0.0);
+			if (!hit)
 				return true;
-			EntityAI e = EntityAI.Cast(o);
-			if (e && e.GetHierarchyRoot() == t)
+			if (vector.Distance(contact, to) < 0.8)
 				return true;
+			bool own = false;
+			for (int i = 0; i < hits.Count(); i++)
+			{
+				Object o = hits.Get(i);
+				if (!o)
+					continue;
+				if (o == t)
+					return true;
+				EntityAI e = EntityAI.Cast(o);
+				if (e && e.GetHierarchyRoot() == t)
+					return true;
+				if (e && e.GetHierarchyRoot() == m_Bot)
+					own = true;
+			}
+			if (!own)
+				return false;
+			from = contact + dir * 0.25;
 		}
-		return vector.Distance(contact, to) < 0.8;
+		return false;
 	}
 
-	// ---------------------------------------------------------------- walking around the camp
+	// ---------------------------------------------------------------- walking
 
 	protected bool NextWaypoint(vector pos, out vector wp)
 	{
 		while (m_PathIdx < m_Path.Count())
 		{
 			wp = m_Path[m_PathIdx];
-			if (BotsUtil.Dist2D(pos, wp) > 1.2)
+			if (BotsUtil.Dist2D(pos, wp) > 1.0)
 				return true;
 			m_PathIdx++;
 		}
 		if (m_Path.Count() > 0)
 		{
-			// arrived: stand a while
 			m_Path.Clear();
-			m_WaitIn = Math.RandomFloat(4, 15);
+			if (m_State == BotBrainState.PATROL)
+				m_WaitIn = Math.RandomFloat(4, 15);   // arrived: stand a while
 		}
 		return false;
 	}
 
-	void TickWait(float dt)
+	protected void TickWait(float dt)
 	{
 		if (m_State != BotBrainState.PATROL || m_Path.Count() > 0)
 			return;
@@ -448,9 +564,8 @@ class BotBrain : Managed
 
 	protected void PlanPatrol()
 	{
-		vector from = m_Bot.GetPosition();
 		vector to = m_Home;
-		float dist = BotsUtil.Dist2D(from, m_Home);
+		float dist = BotsUtil.Dist2D(m_Bot.GetPosition(), m_Home);
 		if (dist <= m_Radius + 10)
 		{
 			float ang = Math.RandomFloat(0, Math.PI2);
@@ -459,40 +574,125 @@ class BotBrain : Managed
 			to[2] = m_Home[2] + Math.Sin(ang) * r;
 		}
 		to[1] = GetGame().SurfaceY(to[0], to[2]);
-		m_Path.Clear();
-		m_PathIdx = 0;
-		AIWorld world = GetGame().GetWorld().GetAIWorld();
-		array<vector> found = new array<vector>();
-		if (world && world.FindPath(from, to, s_Filter, found) && found.Count() > 0)
-		{
-			foreach (vector p : found)
-				m_Path.Insert(p);
-			m_PathIdx = 1;
-		}
-		else
-		{
-			m_Path.Insert(to);
-		}
+		PlanPath(to);
 		m_WaitIn = Math.RandomFloat(4, 15);
 	}
 
-	protected void CheckStuck(float dt, float speed)
+	// a path over the navmesh (round houses, fences, through doors); without one, a straight line
+	protected void PlanPath(vector goal)
+	{
+		m_Path.Clear();
+		m_PathIdx = 0;
+		m_PathGoal = goal;
+		m_ReplanIn = 1.5;
+		vector from = m_Bot.GetPosition();
+		vector to = goal;
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		if (world)
+		{
+			vector onMeshFrom;
+			vector onMeshTo;
+			if (world.SampleNavmeshPosition(from, 3, s_Filter, onMeshFrom))
+				from = onMeshFrom;
+			if (world.SampleNavmeshPosition(to, 6, s_Filter, onMeshTo))
+				to = onMeshTo;
+			array<vector> found = new array<vector>();
+			if (world.FindPath(from, to, s_Filter, found) && found.Count() > 1)
+			{
+				foreach (vector p : found)
+					m_Path.Insert(p);
+				m_PathIdx = 1;
+				return;
+			}
+		}
+		if (!s_PathReported)
+		{
+			s_PathReported = true;
+			Print("[Bots] no navmesh path from " + from + " to " + to + ": the bots walk straight there (and round what is in the way)");
+		}
+		m_Path.Insert(to);
+	}
+
+	// something solid at knee or chest height right ahead
+	protected bool Blocked(float yaw)
+	{
+		vector dir = Vector(yaw, 0, 0).AnglesToVector();
+		dir[1] = 0;
+		dir.Normalize();
+		vector base = m_Bot.GetPosition();
+		for (int h = 0; h < 2; h++)
+		{
+			float height = 0.5;
+			if (h == 1)
+				height = 1.2;
+			vector from = base + Vector(0, height, 0) + dir * 0.3;
+			vector to = from + dir * 1.4;
+			vector contact;
+			vector contactDir;
+			int component;
+			set<Object> hits = new set<Object>();
+			if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
+				continue;
+			bool solid = true;
+			for (int i = 0; i < hits.Count(); i++)
+			{
+				Object o = hits.Get(i);
+				// people and animals move away, own gear does not count
+				if (o && (o.IsMan() || DayZCreature.Cast(o)))
+					solid = false;
+				EntityAI e = EntityAI.Cast(o);
+				if (e && e.GetHierarchyRoot() == m_Bot)
+					solid = false;
+			}
+			if (solid)
+				return true;
+		}
+		return false;
+	}
+
+	// walk round: the nearest free direction to either side
+	protected void StartAvoid(float yaw)
+	{
+		array<float> tries = {40, 75, 110, 150};
+		float side = 1;
+		if (Math.RandomInt(0, 2) == 1)
+			side = -1;
+		foreach (float add : tries)
+		{
+			for (int s = 0; s < 2; s++)
+			{
+				float test = yaw + add * side;
+				if (s == 1)
+					test = yaw - add * side;
+				if (!Blocked(test))
+				{
+					m_AvoidYaw = test;
+					m_AvoidFor = 1.2;
+					return;
+				}
+			}
+		}
+		m_AvoidYaw = yaw + 180;
+		m_AvoidFor = 1.5;
+	}
+
+	protected void CheckStuck(float dt, float speed, float yaw)
 	{
 		TickWait(dt);
 		m_StuckCheckIn -= dt;
 		if (m_StuckCheckIn > 0)
 			return;
-		m_StuckCheckIn = 2;
+		m_StuckCheckIn = 1.5;
 		vector pos = m_Bot.GetPosition();
 		if (speed > 0 && BotsUtil.Dist2D(pos, m_StuckPos) < 0.4)
 		{
 			m_StuckCount++;
-			if (m_StuckCount >= 2 && m_State == BotBrainState.PATROL)
+			if (m_StuckCount >= 2)
 			{
-				// another way
+				// walk round it, then a new path
 				m_StuckCount = 0;
-				m_Path.Clear();
-				m_WaitIn = 0.5;
+				StartAvoid(yaw);
+				m_NeedReplan = true;
 			}
 		}
 		else
@@ -586,6 +786,7 @@ class BotBrain : Managed
 		}
 	}
 
+
 	// ---------------------------------------------------------------- shooting
 
 	protected void NewOffset()
@@ -607,14 +808,12 @@ class BotBrain : Managed
 			dist = vector.Distance(m_Bot.GetPosition(), m_Target.GetPosition());
 		if (m_Role == BotsRoleId.GRENADIER && dist < 20)
 			return;                               // too close for a grenade
-		bool aimed = Math.AbsFloat(m_AimErrYaw) < 4 && Math.AbsFloat(m_AimErrPitch) < 4;
-		if (!aimed && m_AimingFor < 2.5)
+		bool aimed = Math.AbsFloat(m_AimErrYaw) < 5 && Math.AbsFloat(m_AimErrPitch) < 5;
+		if (!aimed && m_AimingFor < 2.0)
 			return;
 
 		m_FireIn -= dt;
 		if (m_FireIn > 0)
-			return;
-		if (!m_Bot.GetWeaponManager().CanFire(wpn))
 			return;
 		int mi = wpn.GetCurrentMuzzle();
 		if (wpn.IsChamberEmpty(mi) || wpn.IsChamberFiredOut(mi) || wpn.IsJammed())
@@ -623,7 +822,23 @@ class BotBrain : Managed
 				m_ReloadIn = Math.RandomFloat(2.5, 4);
 			return;
 		}
-		m_Bot.GetWeaponManager().Fire(wpn);
+		if (m_Bot.GetWeaponManager().CanFire(wpn))
+		{
+			m_BlockedFor = 0;
+			m_Bot.GetWeaponManager().Fire(wpn);
+		}
+		else
+		{
+			// the vanilla check says no (weapon not raised yet, lifted at a wall, inventory busy...): after a while
+			// pull the trigger anyway when the gun is up, and say once why it was refused
+			m_BlockedFor += dt;
+			if (m_BlockedFor < 1.5)
+				return;
+			ReportBlocked(wpn);
+			if (!m_Bot.IsRaised() || wpn.IsCoolDown())
+				return;
+			wpn.ProcessWeaponEvent(new WeaponEventTrigger(m_Bot));
+		}
 		NewOffset();
 
 		if (m_Role == BotsRoleId.SNIPER)
@@ -643,6 +858,24 @@ class BotBrain : Managed
 			m_FireIn = 0.12;
 		else
 			m_FireIn = Math.RandomFloat(0.8, 1.8);
+	}
+
+	protected void ReportBlocked(Weapon_Base wpn)
+	{
+		if (m_FireReported || s_Reports >= 6)
+			return;
+		m_FireReported = true;
+		s_Reports++;
+		string why = "raised=" + B(m_Bot.IsRaised()) + " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " lifted=" + B(m_Bot.IsLiftWeapon());
+		why += " inventoryBusy=" + B(m_Bot.GetDayZPlayerInventory().IsProcessing()) + " fighting=" + B(m_Bot.IsFighting()) + " cooldown=" + B(wpn.IsCoolDown());
+		Print("[Bots] a bot (" + wpn.GetType() + ") cannot fire the vanilla way: " + why);
+	}
+
+	protected string B(bool v)
+	{
+		if (v)
+			return "yes";
+		return "no";
 	}
 
 	// they never run dry: an empty gun is filled again after a short pause (like a reload)

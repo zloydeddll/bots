@@ -104,6 +104,9 @@ class BotsGlobal
 	int CorpseMinutes = 20;      // bodies of killed bots are removed after this time
 	float ForgetDistance = 1.6;  // a target farther than Aggro * this (and Range) is given up
 	bool FightEachOther = true;  // military and Monolith shoot each other when they meet
+	float MutantRange = 60;      // bots shoot infected / mutants closer than this (0 = never)
+	string MutantClasses = "Wolf, Bear, Mutant, Bloodsucker, Snork, Dog, Boar, Flesh, Pseudo, Chimera, Controller, Zombie, Zmb";   // words of class names: creatures with them are mutants
+	float PsiDamage = 2;         // health per second the psi field (x its strength) takes from military bots; Monolith is immune
 };
 
 class BotsConfig

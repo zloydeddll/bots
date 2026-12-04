@@ -447,6 +447,8 @@ class BotsServer
 			glob.DespawnDistance = Math.Max(glob.DespawnDistance, glob.SpawnDistance + 50);
 			glob.CorpseMinutes = BotsUtil.ClampInt(glob.CorpseMinutes, 1, 600);
 			glob.ForgetDistance = Math.Clamp(glob.ForgetDistance, 1, 5);
+			glob.MutantRange = Math.Clamp(glob.MutantRange, 0, 300);
+			glob.PsiDamage = Math.Clamp(glob.PsiDamage, 0, 100);
 			m_Cfg.Global = glob;
 			Save();
 			Msg(p, "Общие настройки сохранены");
