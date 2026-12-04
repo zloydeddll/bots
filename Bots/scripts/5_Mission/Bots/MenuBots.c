@@ -491,10 +491,12 @@ class MenuBots extends AdminHudSubMenu
 		m_LastCampRow = m_CampList.GetSelectedRow();
 	}
 
-	protected void FillCampFields(BotsCamp c)
+	protected void FillCampFields(BotsCamp camp)
 	{
 		if (!m_EdName)
 			return;
+		// a new camp shows the defaults (a parameter cannot hold a new object, so a local copy)
+		BotsCamp c = camp;
 		if (!c)
 		{
 			c = new BotsCamp();
