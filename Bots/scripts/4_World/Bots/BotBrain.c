@@ -55,6 +55,7 @@ class BotBrain : Managed
 	vector m_StuckPos;
 	float m_StuckCheckIn;
 	int m_StuckCount;
+	int m_StuckTimes;                         // stuck again and again on the way to the same place
 	float m_FeelIn;
 	float m_AvoidFor;                        // > 0: walking round an obstacle in the direction m_AvoidYaw
 	float m_AvoidYaw;
@@ -231,12 +232,15 @@ class BotBrain : Managed
 					PlanPath(goal);
 				walking = true;
 				speed = 2;
-				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 10)
+				float toGoal = BotsUtil.Dist2D(pos, goal);
+				if (toGoal > 25 && AheadOfGroup(pos) < 8)
+					speed = 3;          // far: sprinting there
+				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 6)
 				{
 					speed = 1;
 					raise = true;
 				}
-				else if (AheadOfGroup(pos) > 10)
+				else if (AheadOfGroup(pos) > 14)
 				{
 					speed = 1;          // far ahead of the others: slower, so the group stays together
 					raise = true;
@@ -836,10 +840,10 @@ class BotBrain : Managed
 				m_UnseenUp = 0;
 			// pushing: after some seconds in a cover, forward to the next one (while the others cover him)
 			m_CoverFor += dt;
-			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 12 && !m_PeekUp && MovingMates() < 2)
+			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 10 && !m_PeekUp && MovingMates() < 3)
 			{
 				m_CoverFor = 0;
-				m_PushAfter = Math.RandomFloat(5, 9);
+				m_PushAfter = Math.RandomFloat(3, 5);
 				vector nextAt;
 				if (FindAdvance(nextAt))
 				{
@@ -848,7 +852,7 @@ class BotBrain : Managed
 				}
 			}
 			m_CoverCheckIn -= dt;
-			bool leave = m_UnseenUp > 4 || foeDist < 6;
+			bool leave = m_UnseenUp > 2.5 || foeDist < 6;
 			if (!leave && m_CoverCheckIn <= 0)
 			{
 				// the enemy went round: this cover no longer hides
@@ -896,10 +900,10 @@ class BotBrain : Managed
 			}
 			return;
 		}
-		m_TacticIn = 6;
+		m_TacticIn = 3;
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
-		if (foeDist > 15 && MovingMates() < 2 && FindAdvance(place))
+		if (foeDist > 12 && MovingMates() < 3 && FindAdvance(place))
 			GoTo(place, BotTactic.COVER);         // pushing: the next cover on the way to the enemy
 		else if (FindCover(false, place))
 			GoTo(place, BotTactic.COVER);
@@ -1233,20 +1237,62 @@ class BotBrain : Managed
 		PlanPatrol();
 	}
 
+	// a patrol point the bot can really walk to (not inside a house or behind a wall with no way round)
 	protected void PlanPatrol()
 	{
-		vector to = m_Home;
-		float dist = BotsUtil.Dist2D(m_Bot.GetPosition(), m_Home);
-		if (dist <= m_Radius + 10)
-		{
-			float ang = Math.RandomFloat(0, Math.PI2);
-			float r = Math.RandomFloat(0.2, 1.0) * m_Radius;
-			to[0] = m_Home[0] + Math.Cos(ang) * r;
-			to[2] = m_Home[2] + Math.Sin(ang) * r;
-		}
-		to[1] = GetGame().SurfaceY(to[0], to[2]);
-		PlanPath(to);
 		m_WaitIn = Math.RandomFloat(4, 15);
+		vector from = m_Bot.GetPosition();
+		float dist = BotsUtil.Dist2D(from, m_Home);
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		for (int t = 0; t < 8; t++)
+		{
+			vector to = m_Home;
+			if (dist <= m_Radius + 10 || t > 0)
+			{
+				float ang = Math.RandomFloat(0, Math.PI2);
+				float r = Math.RandomFloat(0.2, 1.0) * m_Radius;
+				to[0] = m_Home[0] + Math.Cos(ang) * r;
+				to[2] = m_Home[2] + Math.Sin(ang) * r;
+			}
+			to[1] = GetGame().SurfaceY(to[0], to[2]);
+			if (!world)
+			{
+				PlanPath(to);
+				return;
+			}
+			vector onMesh;
+			if (!world.SampleNavmeshPosition(to, 2, s_Filter, onMesh))
+				continue;
+			if (BotsUtil.Dist2D(onMesh, from) < 4)
+				continue;
+			if (!PlanPathStrict(onMesh))
+				continue;
+			return;
+		}
+		m_Path.Clear();          // nowhere to go now: stands, tries again later
+	}
+
+	// like PlanPath, but only a real path over the navmesh that ends at the goal counts
+	protected bool PlanPathStrict(vector goal)
+	{
+		m_Path.Clear();
+		m_PathIdx = 0;
+		m_PathGoal = goal;
+		m_ReplanIn = 1.5;
+		vector from = m_Bot.GetPosition();
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		vector onMeshFrom;
+		if (world.SampleNavmeshPosition(from, 3, s_Filter, onMeshFrom))
+			from = onMeshFrom;
+		array<vector> found = new array<vector>();
+		if (!world.FindPath(from, goal, s_Filter, found) || found.Count() < 2)
+			return false;
+		if (BotsUtil.Dist2D(found[found.Count() - 1], goal) > 1.5)
+			return false;        // the path ends short of it: the place is cut off
+		foreach (vector p : found)
+			m_Path.Insert(p);
+		m_PathIdx = 1;
+		return true;
 	}
 
 	// a path over the navmesh (round houses, fences, through doors); without one, a straight line
@@ -1384,6 +1430,10 @@ class BotBrain : Managed
 					float d = away.Length();
 					if (d > 2.5 || d < 0.01)
 						continue;
+					if (Math.AbsFloat(pos[1] - mate.GetPosition()[1]) > 1.5)
+						continue;            // another floor
+					if (Blocks(pos + Vector(0, 1.0, 0), mate.GetPosition() + Vector(0, 1.0, 0)))
+						continue;            // a wall between: no pushing into it
 					m_ApartPush = m_ApartPush + away.Normalized() * ((2.5 - d) / 2.5);
 				}
 			}
@@ -1486,7 +1536,7 @@ class BotBrain : Managed
 	// ---------------------------------------------------------------- pushing as a group
 
 	float m_CoverFor;
-	float m_PushAfter = 6;
+	float m_PushAfter = 4;
 	float m_GroupIn;
 	float m_GroupAhead;
 
@@ -1889,6 +1939,24 @@ class BotBrain : Managed
 		m_AvoidFor = 1.5;
 	}
 
+	// stuck at a wall again and again: another goal (a patrol point elsewhere, another spot near the enemy)
+	protected void GiveUpGoal()
+	{
+		m_Path.Clear();
+		m_NeedReplan = false;
+		if (m_State == BotBrainState.PATROL)
+		{
+			PlanPatrol();
+			return;
+		}
+		m_ChaseOffset = Vector(Math.RandomFloat(-7, 7), 0, Math.RandomFloat(0, 4));
+		if (m_Tactic == BotTactic.MOVE)
+		{
+			m_Tactic = BotTactic.NONE;
+			m_TacticIn = 1;
+		}
+	}
+
 	protected void CheckStuck(float dt, float speed, float yaw)
 	{
 		TickWait(dt);
@@ -1904,13 +1972,21 @@ class BotBrain : Managed
 			{
 				// walk round it, then a new path
 				m_StuckCount = 0;
+				m_StuckTimes++;
+				if (m_StuckTimes >= 3)
+				{
+					GiveUpGoal();       // that place cannot be reached: another one
+					m_StuckTimes = 0;
+				}
 				StartAvoid(yaw);
-				m_NeedReplan = true;
+				m_NeedReplan = m_Path.Count() > 0;
 			}
 		}
 		else
 		{
 			m_StuckCount = 0;
+			if (speed > 0)
+				m_StuckTimes = 0;
 		}
 		m_StuckPos = pos;
 	}

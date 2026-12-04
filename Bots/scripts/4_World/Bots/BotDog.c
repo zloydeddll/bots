@@ -19,6 +19,8 @@ class BotDog : Managed
 	float m_AttackIn;
 	float m_BiteIn = -1;
 	float m_Yaw;
+	vector m_LastPos;
+	bool m_HasLast;
 	float m_DiagIn = 3;
 	int m_DiagLeft = 8;
 
@@ -82,6 +84,19 @@ class BotDog : Managed
 		}
 
 		vector pos = m_Dog.GetPosition();
+		// the animal's own movement does not stop at walls: crossed one since the last frame - back
+		if (m_HasLast && vector.Distance(m_LastPos, pos) > 0.02)
+		{
+			if (Solid(m_LastPos + Vector(0, 0.45, 0), pos + Vector(0, 0.45, 0)))
+			{
+				m_Dog.SetPosition(m_LastPos);
+				pos = m_LastPos;
+				m_Path.Clear();
+				m_PathIn = 0;
+			}
+		}
+		m_LastPos = pos;
+		m_HasLast = true;
 		float speed = 0;
 		float wantYaw = m_Yaw;
 		int alert = 0;
@@ -158,6 +173,21 @@ class BotDog : Managed
 			m_Yaw += 360;
 		if (Math.AbsFloat(diff) > 100 && speed > 2)
 			speed = 2;                          // a sharp turn: slower
+		// a wall right ahead: no running into it (the path goes round, a new one is made)
+		if (speed > 0)
+		{
+			vector ahead = Vector(m_Yaw, 0, 0).AnglesToVector();
+			ahead[1] = 0;
+			ahead.Normalize();
+			vector feet = pos + Vector(0, 0.45, 0);
+			if (Solid(feet, feet + ahead * 0.9))
+			{
+				speed = 0;
+				m_Path.Clear();
+				m_PathIn = 0;
+				m_Yaw = m_Yaw + 35 * m_Side * dt * 4;   // turns along the wall until it is free
+			}
+		}
 
 		ic.OverrideBehaviourSlot(true, DayZAnimalBehaviourSlot.NON_SPECIFIC_THREAT);
 		if (speed > 0)
@@ -235,8 +265,8 @@ class BotDog : Managed
 	protected float WayYaw(vector pos, vector goal)
 	{
 		vector straight = goal - pos;
-		if (BotsUtil.Dist2D(pos, goal) < 6)
-			return straight.VectorToAngles()[0];
+		if (BotsUtil.Dist2D(pos, goal) < 6 && !Solid(pos + Vector(0, 0.45, 0), goal + Vector(0, 0.45, 0)))
+			return straight.VectorToAngles()[0];   // close and nothing between: straight
 		if (m_PathIn <= 0 || m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 3)
 		{
 			m_PathIn = 1.5;
@@ -261,6 +291,29 @@ class BotDog : Managed
 			return straight.VectorToAngles()[0];
 		vector toWp = m_Path[m_PathIdx] - pos;
 		return toWp.VectorToAngles()[0];
+	}
+
+	// a wall, a fence, a house between (people, animals and gear do not count)
+	protected bool Solid(vector from, vector to)
+	{
+		vector contact;
+		vector contactDir;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Dog, false, false, ObjIntersectGeom, 0.0))
+			return false;
+		for (int i = 0; i < hits.Count(); i++)
+		{
+			Object o = hits.Get(i);
+			if (!o)
+				return true;              // the ground / the terrain
+			if (o.IsMan() || DayZCreature.Cast(o))
+				continue;
+			if (o.IsInherited(ItemBase))
+				continue;
+			return true;
+		}
+		return false;
 	}
 
 	// the bite lands in the middle of the attack, if the enemy is still in reach
