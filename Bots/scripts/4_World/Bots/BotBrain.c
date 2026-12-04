@@ -43,6 +43,7 @@ class BotBrain : Managed
 	bool m_Sees;
 	float m_ThinkIn;
 	float m_KeepUpIn;
+	float m_RaiseHold;
 	int m_ThinkCount;
 
 	// walking: a path over the navmesh (patrol point, or where the enemy was seen)
@@ -279,8 +280,15 @@ class BotBrain : Managed
 			speed = 0;
 		CheckStuck(dt, speed, wantYaw);
 
-		if (crouch)
-			raise = false;
+		// in a fight the gun stays up the whole time (also crouched and on the run), and it is not lowered
+		// for a short moment: every lowering and raising again is a long animation with the gun down
+		if (m_State == BotBrainState.COMBAT && m_Target && m_Tactic != BotTactic.HIDE)
+			raise = true;
+		if (raise)
+			m_RaiseHold = 5;
+		else
+			m_RaiseHold -= dt;
+		raise = m_RaiseHold > 0 && HasGun();
 		ApplyStance(crouch, raise, dt);
 		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);   // held, not a click
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
@@ -848,6 +856,11 @@ class BotBrain : Managed
 	// did not raise the weapon of the bots (the log showed wantRaise=yes raised=no), so the stance is forced
 	// (the vanilla melee code raises the weapon the same way)
 	int m_StanceIdx = -1;
+
+	protected bool HasGun()
+	{
+		return Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands()) != null;
+	}
 	float m_StanceAgain;
 
 	protected void ApplyStance(bool crouch, bool raise, float dt)
@@ -873,7 +886,7 @@ class BotBrain : Managed
 		if (want == m_StanceIdx && !(wrong && m_StanceAgain <= 0))
 			return;
 		m_StanceIdx = want;
-		m_StanceAgain = 0.15;
+		m_StanceAgain = 1.5;    // the raise takes a while: forcing it again earlier only restarts it
 		cm.ForceStance(want);
 	}
 
