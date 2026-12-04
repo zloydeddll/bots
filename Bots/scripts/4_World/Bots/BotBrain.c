@@ -1443,7 +1443,13 @@ class BotBrain : Managed
 				return;                                    // a wall, a tree...: the bullet stops there
 			if (!victim.IsMan() && !DayZCreature.Cast(victim))
 				return;
-			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), 1.0);
+			float coef = 0.4;
+			BotsServer dmgSrv = BotsServer.Get();
+			if (dmgSrv)
+				coef = dmgSrv.Global().BulletDamage / 100.0;
+			if (coef <= 0)
+				return;
+			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
 			return;
 		}
 	}
@@ -1452,7 +1458,7 @@ class BotBrain : Managed
 	protected string HitZone()
 	{
 		float r = Math.RandomFloat01();
-		float head = 0.05 + m_Accuracy * 0.1;
+		float head = 0.02 + m_Accuracy * 0.04;
 		if (r < head)
 			return "Head";
 		if (r < 0.65)

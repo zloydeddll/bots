@@ -9,38 +9,73 @@ class BotsClient
 	static int s_MsgVersion;
 
 	// a bot fired (it shoots on the server by its own bullet ray): the shot of its weapon and the muzzle flash
+	static int s_ShotReports;
+
 	static void PlayShot(PlayerBase bot, string ammo)
 	{
 		if (!bot)
 			return;
 		Weapon_Base wpn = Weapon_Base.Cast(bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn)
+		{
+			ShotReport("no weapon in the hands of the bot");
 			return;
+		}
 		int mi = wpn.GetCurrentMuzzle();
-		string type = wpn.GetType();
-		array<string> modes = new array<string>();
-		GetGame().ConfigGetTextArray("CfgWeapons " + type + " modes", modes);
-		string modeName = "Single";
-		int mode = wpn.GetCurrentMode(mi);
-		if (mode >= 0 && mode < modes.Count())
-			modeName = modes[mode];
-		else if (modes.Count() > 0)
-			modeName = modes[0];
 		ItemBase suppressor = wpn.GetAttachedSuppressor();
-		string key = "soundSetShot";
-		if (suppressor)
-			key = "soundSetShotSilenced";
 		array<string> sets = new array<string>();
-		GetGame().ConfigGetTextArray("CfgWeapons " + type + " " + modeName + " " + key, sets);
-		if (sets.Count() == 0 && suppressor)
-			GetGame().ConfigGetTextArray("CfgWeapons " + type + " " + modeName + " soundSetShot", sets);
+		string found = ShotSounds(wpn, mi, suppressor != null, sets);
+		int played = 0;
 		foreach (string soundSet : sets)
 		{
 			EffectSound snd = SEffectManager.PlaySoundOnObject(soundSet, wpn);
 			if (snd)
+			{
 				snd.SetAutodestroy(true);
+				played++;
+			}
 		}
+		ShotReport(wpn.GetType() + ": sounds from " + found + " " + sets.Count() + ", playing " + played + ", ammo " + ammo);
 		ItemBase.PlayFireParticles(wpn, mi, ammo, wpn, suppressor, "CfgWeapons");
+	}
+
+	// the sound sets of a shot: the current fire mode first, then every mode, then the weapon itself
+	protected static string ShotSounds(Weapon_Base wpn, int mi, bool silenced, array<string> sets)
+	{
+		string base = "CfgWeapons " + wpn.GetType();
+		array<string> modes = new array<string>();
+		GetGame().ConfigGetTextArray(base + " modes", modes);
+		array<string> order = new array<string>();
+		int mode = wpn.GetCurrentMode(mi);
+		if (mode >= 0 && mode < modes.Count())
+			order.Insert(modes[mode]);
+		foreach (string m : modes)
+			order.Insert(m);
+		array<string> keys = new array<string>();
+		if (silenced)
+			keys.Insert("soundSetShotSilenced");
+		keys.Insert("soundSetShot");
+		foreach (string key : keys)
+		{
+			foreach (string modeName : order)
+			{
+				GetGame().ConfigGetTextArray(base + " " + modeName + " " + key, sets);
+				if (sets.Count() > 0)
+					return modeName + "/" + key;
+			}
+			GetGame().ConfigGetTextArray(base + " " + key, sets);
+			if (sets.Count() > 0)
+				return key;
+		}
+		return "nothing (modes " + modes.Count() + ")";
+	}
+
+	protected static void ShotReport(string text)
+	{
+		if (s_ShotReports >= 5)
+			return;
+		s_ShotReports++;
+		Print("[Bots] a bot shot: " + text);
 	}
 
 	static void OnRPC(int op, ParamsReadContext ctx)

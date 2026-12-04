@@ -455,6 +455,7 @@ class BotsServer
 			glob.ForgetDistance = Math.Clamp(glob.ForgetDistance, 1, 5);
 			glob.MutantRange = Math.Clamp(glob.MutantRange, 0, 300);
 			glob.PsiDamage = Math.Clamp(glob.PsiDamage, 0, 100);
+			glob.BulletDamage = Math.Clamp(glob.BulletDamage, 0, 300);
 			m_Cfg.Global = glob;
 			Save();
 			Msg(p, "Общие настройки сохранены");

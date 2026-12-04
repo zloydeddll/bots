@@ -82,6 +82,7 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdMutantRange;
 	protected EditBoxWidget m_EdMutants;
 	protected EditBoxWidget m_EdPsi;
+	protected EditBoxWidget m_EdBullet;
 	protected ButtonWidget m_BtnFight;
 	protected ButtonWidget m_BtnSaveCommon;
 	protected bool m_EdFight = true;
@@ -355,6 +356,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdMutantRange = null;
 		m_EdMutants = null;
 		m_EdPsi = null;
+		m_EdBullet = null;
 		m_BtnFight = null;
 		m_BtnSaveCommon = null;
 		m_Built = -1;
@@ -445,9 +447,11 @@ class MenuBots extends AdminHudSubMenu
 		m_EdMutants = MkLongEdit(lw, 0.43, 0.6, 0.08);
 		MkLabel(true, "Пси-урон военным, HP/с", 0.0, 0.53, lw, 0.05);
 		m_EdPsi = MkEdit(lw, 0.53, 0.12, 0.05);
-		m_BtnFight = MkButton(true, "", 0.0, 0.61, 0.52, 0.05);
-		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.68, 0.52, 0.06);
-		MultilineTextWidget hint = MkText(0.0, 0.76, 1.0, 0.2);
+		MkLabel(true, "Урон пуль ботов, % от настоящего", 0.0, 0.60, lw, 0.05);
+		m_EdBullet = MkEdit(lw, 0.60, 0.12, 0.05);
+		m_BtnFight = MkButton(true, "", 0.0, 0.67, 0.52, 0.05);
+		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.74, 0.52, 0.06);
+		MultilineTextWidget hint = MkText(0.0, 0.82, 1.0, 0.16);
 		if (hint)
 			hint.SetText("Заражённых боты бьют всегда, других существ — если в имени класса есть одно из слов (Wolf, Bear, Bloodsucker...). Пси-поле (мод Psi Zone) ранит военных, Монолит к нему невосприимчив. Права VPP: окно — MenuBots, команды — Bots:Admin. Файл: profiles/Bots/bots.json.");
 	}
@@ -658,6 +662,7 @@ class MenuBots extends AdminHudSubMenu
 		Put(m_EdMutantRange, Num(g.MutantRange));
 		Put(m_EdMutants, g.MutantClasses);
 		Put(m_EdPsi, Num(g.PsiDamage));
+		Put(m_EdBullet, Num(g.BulletDamage));
 		m_EdFight = g.FightEachOther;
 		UpdateFightButton();
 	}
@@ -922,6 +927,7 @@ class MenuBots extends AdminHudSubMenu
 			g.MutantRange = FloatOf(m_EdMutantRange, 60);
 			g.MutantClasses = Val(m_EdMutants);
 			g.PsiDamage = FloatOf(m_EdPsi, 2);
+			g.BulletDamage = FloatOf(m_EdBullet, 40);
 			string gJson;
 			JsonSerializer gjs = new JsonSerializer();
 			gjs.WriteToString(g, false, gJson);
