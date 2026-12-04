@@ -4,7 +4,7 @@
 
 class BotDog : Managed
 {
-	DayZAnimal m_Dog;
+	AnimalBase m_Dog;
 	int m_CampId;
 	int m_Faction;
 	vector m_Home;
@@ -25,7 +25,7 @@ class BotDog : Managed
 	vector m_PathGoal;
 	float m_PathIn;
 
-	void BotDog(DayZAnimal dog, BotsCamp camp)
+	void BotDog(AnimalBase dog, BotsCamp camp)
 	{
 		m_Dog = dog;
 		m_CampId = camp.Id;
@@ -290,7 +290,7 @@ class BotDog : Managed
 	}
 }
 
-modded class DayZAnimal
+modded class AnimalBase
 {
 	protected ref BotDog m_BotsDog;
 

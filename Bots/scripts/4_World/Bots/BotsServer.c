@@ -10,7 +10,7 @@ class BotsSlot
 
 class BotsDogSlot
 {
-	DayZAnimal Dog;
+	AnimalBase Dog;
 	float BackAt;
 };
 
@@ -298,7 +298,7 @@ class BotsServer
 			ds.BackAt = m_Time + 300;
 	}
 
-	protected DayZAnimal SpawnDog(BotsCamp camp)
+	protected AnimalBase SpawnDog(BotsCamp camp)
 	{
 		array<string> kinds = new array<string>();
 		if (camp.Faction == BotsFactionId.MILITARY)
@@ -319,7 +319,7 @@ class BotsServer
 		pos[0] = pos[0] + Math.Cos(ang) * r;
 		pos[2] = pos[2] + Math.Sin(ang) * r;
 		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
-		DayZAnimal dog = DayZAnimal.Cast(GetGame().CreateObject(kind, pos, false, true));
+		AnimalBase dog = AnimalBase.Cast(GetGame().CreateObject(kind, pos, false, true));
 		if (!dog)
 		{
 			Print("[Bots] !!! cannot create a dog " + kind + " (camp «" + camp.Name + "»): this game version has no dobermann?");

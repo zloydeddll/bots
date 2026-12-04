@@ -568,7 +568,7 @@ class BotBrain : Managed
 			return true;
 		if (!DayZCreature.Cast(e))
 			return false;
-		DayZAnimal campDog = DayZAnimal.Cast(e);
+		AnimalBase campDog = AnimalBase.Cast(e);
 		if (campDog && campDog.Bots_GetDog())
 			return false;                // a camp's dog is no mutant
 		string type = e.GetType();
@@ -587,7 +587,7 @@ class BotBrain : Managed
 	{
 		if (!t || !t.IsAlive() || t == m_Bot)
 			return false;
-		DayZAnimal tDog = DayZAnimal.Cast(t);
+		AnimalBase tDog = AnimalBase.Cast(t);
 		if (tDog && tDog.Bots_GetDog() && tDog.Bots_GetDog().m_Faction == m_Faction)
 			return false;                // our own camp's dog
 		PlayerBase pb = PlayerBase.Cast(t);
@@ -2142,7 +2142,7 @@ class BotBrain : Managed
 	// a bot of the same faction stands on the line of fire: no shot (otherwise they shoot each other)
 	protected bool IsFriend(EntityAI e)
 	{
-		DayZAnimal dog = DayZAnimal.Cast(e);
+		AnimalBase dog = AnimalBase.Cast(e);
 		if (dog && dog.Bots_GetDog())
 			return dog.Bots_GetDog().m_Faction == m_Faction;
 		PlayerBase pb = PlayerBase.Cast(e);
