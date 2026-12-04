@@ -189,7 +189,9 @@ class BotBrain : Managed
 					PlanPath(m_TacticPos);
 				}
 				walking = true;
-				speed = 2;
+				speed = 1;         // to the next position: a steady walk with the gun up, not a run
+				if (m_TacticAfter == BotTactic.HIDE || m_TacticAfter == BotTactic.HOLD || BotsUtil.Dist2D(pos, m_TacticPos) > 15)
+					speed = 2;
 				if (m_Rush)
 					speed = 3;     // under fire in the open: sprint to the cover
 			}
@@ -231,10 +233,13 @@ class BotBrain : Managed
 				if (m_Path.Count() == 0 || m_ReplanIn <= 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 3)
 					PlanPath(goal);
 				walking = true;
-				speed = 2;
+				speed = 1;              // closing in step by step, the gun up
+				raise = true;
 				float toGoal = BotsUtil.Dist2D(pos, goal);
-				if (toGoal > 25 && AheadOfGroup(pos) < 8)
-					speed = 3;          // far: sprinting there
+				if (toGoal > 40)
+					speed = 2;
+				if (toGoal > 90 && AheadOfGroup(pos) < 8)
+					speed = 3;          // very far: running there
 				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 6)
 				{
 					speed = 1;
@@ -623,7 +628,7 @@ class BotBrain : Managed
 		m_Sees = CanSee(t);
 		// each bot runs to its own side of the enemy, not all into one point
 		// its place in the group's line: to the side (left / right) and a bit behind (all from one side)
-		m_ChaseOffset = Vector(Math.RandomFloat(-7, 7), 0, Math.RandomFloat(0, 4));
+		m_ChaseOffset = Vector(Math.RandomFloat(-4, 4), 0, Math.RandomFloat(0, 3));
 		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
 		if (m_Tactic != BotTactic.HIDE && !(m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE))
 		{
@@ -870,9 +875,7 @@ class BotBrain : Managed
 			m_RushIn = 4;
 			vector coverAt;
 			bool gotCover = FindCover(false, coverAt);
-			if (!gotCover)
-				gotCover = FindCover(true, coverAt);
-			if (gotCover && BotsUtil.Dist2D(pos, coverAt) > 1.5)
+			if (gotCover && BotsUtil.Dist2D(pos, coverAt) > 1.5 && BotsUtil.Dist2D(pos, coverAt) < 9)
 			{
 				GoTo(coverAt, BotTactic.COVER);
 				m_Rush = true;
@@ -934,10 +937,10 @@ class BotBrain : Managed
 				m_UnseenUp = 0;
 			// pushing: after some seconds in a cover, forward to the next one (while the others cover him)
 			m_CoverFor += dt;
-			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 10 && !m_PeekUp && MovingMates() < 3)
+			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 10 && !m_PeekUp && MovingMates() < 1)
 			{
 				m_CoverFor = 0;
-				m_PushAfter = Math.RandomFloat(3, 5);
+				m_PushAfter = Math.RandomFloat(6, 10);
 				vector nextAt;
 				if (FindAdvance(nextAt))
 				{
@@ -946,7 +949,7 @@ class BotBrain : Managed
 				}
 			}
 			m_CoverCheckIn -= dt;
-			bool leave = m_UnseenUp > 2.5 || foeDist < 6;
+			bool leave = m_UnseenUp > 6 || foeDist < 6;
 			if (!leave && m_CoverCheckIn <= 0)
 			{
 				// the enemy went round: this cover no longer hides
@@ -994,10 +997,10 @@ class BotBrain : Managed
 			}
 			return;
 		}
-		m_TacticIn = 3;
+		m_TacticIn = 5;
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
-		if (foeDist > 12 && MovingMates() < 3 && FindAdvance(place))
+		if (foeDist > 15 && MovingMates() < 1 && FindAdvance(place))
 			GoTo(place, BotTactic.COVER);         // pushing: the next cover on the way to the enemy
 		else if (FindCover(false, place))
 			GoTo(place, BotTactic.COVER);
@@ -1219,6 +1222,12 @@ class BotBrain : Managed
 					continue;                         // standing he could not shoot
 				}
 				float score = -r;
+				// a fighting cover: not back, not far to the side (they keep the line, they do not scatter)
+				float back = vector.Dot(dir, away);
+				if (!hide && back > 0.3)
+					continue;
+				if (!hide)
+					score = -r - back * r;
 				if (hide)
 					score = fd - r * 0.3;
 				if (score > best)
@@ -1630,7 +1639,7 @@ class BotBrain : Managed
 	// ---------------------------------------------------------------- pushing as a group
 
 	float m_CoverFor;
-	float m_PushAfter = 4;
+	float m_PushAfter = 7;
 	float m_GroupIn;
 	float m_GroupAhead;
 
@@ -1698,7 +1707,7 @@ class BotBrain : Managed
 		AIWorld world = GetGame().GetWorld().GetAIWorld();
 		bool found = false;
 		float best = -1000000;
-		array<float> radii = {6, 9, 13, 18};
+		array<float> radii = {5, 8, 11};
 		foreach (float r : radii)
 		{
 			for (int k = 0; k < 14; k++)
@@ -2046,7 +2055,7 @@ class BotBrain : Managed
 			PlanPatrol();
 			return;
 		}
-		m_ChaseOffset = Vector(Math.RandomFloat(-7, 7), 0, Math.RandomFloat(0, 4));
+		m_ChaseOffset = Vector(Math.RandomFloat(-4, 4), 0, Math.RandomFloat(0, 3));
 		if (m_Tactic == BotTactic.MOVE)
 		{
 			m_Tactic = BotTactic.NONE;
