@@ -244,7 +244,7 @@ class BotDog : Managed
 			BotBrain hb = m_Handler.Bots_GetBrain();
 			if (hb && hb.m_State == BotBrainState.COMBAT && hb.m_Target && hb.m_Target.IsAlive())
 				want = hb.m_Target;
-			if (want && BotBrain.HoldsFireAt(want))
+			if (want && BotBrain.HoldsFireAt(want, m_Faction))
 				want = null;             // a hand up: the dog stays at the handler's side
 		}
 		if (!want && m_OwnTarget && m_OwnTarget.IsAlive())

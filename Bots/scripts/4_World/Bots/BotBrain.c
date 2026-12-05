@@ -656,10 +656,13 @@ class BotBrain : Managed
 	static ref map<string, int> s_PeaceUntil;
 	static const int PEACE_MS = 15000;
 
-	static bool HoldsFireAt(EntityAI t)
+	// only for one of the own KPK group (who angered the bots by mistake): strangers get no peace
+	static bool HoldsFireAt(EntityAI t, int faction)
 	{
 		PlayerBase pb = PlayerBase.Cast(t);
 		if (!pb || !pb.GetIdentity() || pb.Bots_GetBrain())
+			return false;
+		if (!KpkMemberOf(pb, faction))
 			return false;
 		if (!s_PeaceUntil)
 			s_PeaceUntil = new map<string, int>();
@@ -694,6 +697,12 @@ class BotBrain : Managed
 	{
 		if (IsTraitor(pb, faction))
 			return false;                 // shot at the bots: no friend for now
+		return KpkMemberOf(pb, faction);
+	}
+
+	// in the KPK group that is friendly to this bot faction (whatever he did)
+	static bool KpkMemberOf(PlayerBase pb, int faction)
+	{
 #ifdef KPK
 		KPK_Server kpk = KPK_Server.Get();
 		if (!kpk || !kpk.m_Settings || !pb || !pb.GetIdentity())
@@ -1709,7 +1718,7 @@ class BotBrain : Managed
 	{
 		if (m_Role != BotsRoleId.RIFLEMAN || m_FlashIn > 0 || !m_Target || !m_Target.IsMan())
 			return;
-		if (HoldsFireAt(m_Target))
+		if (HoldsFireAt(m_Target, m_Faction))
 			return;
 		m_FlashIn = 2;
 		vector pos = m_Bot.GetPosition();
@@ -2389,7 +2398,7 @@ class BotBrain : Managed
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn || m_ReloadIn >= 0 || !m_Target)
 			return;
-		if (HoldsFireAt(m_Target))
+		if (HoldsFireAt(m_Target, m_Faction))
 			return;                  // a hand up: aims at him, does not shoot
 		// only with the weapon up and the body turned to the target (no shots over the shoulder / with the back)
 		if (!m_Bot.IsRaised())
