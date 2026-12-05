@@ -356,6 +356,8 @@ class BotDog : Managed
 			return;
 		if (!other && !pb.GetIdentity())
 			return;
+		if (!other && BotBrain.KpkFriendOf(pb, m_Faction))
+			return;                  // one of the own group in the KPK
 		m_OwnTarget = pb;
 		if (m_Handler && m_Handler.Bots_GetBrain())
 			m_Handler.Bots_GetBrain().SetTarget(pb);
