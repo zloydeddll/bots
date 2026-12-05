@@ -184,6 +184,7 @@ class BotBrain : Managed
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
 			Tactics(dt, pos);
+			UpdateEntry(dt, pos);
 			vector aimAt = AimPoint(m_Target);
 			float dist = vector.Distance(pos, aimAt);
 			if (m_Tactic == BotTactic.MOVE)
@@ -250,7 +251,21 @@ class BotBrain : Managed
 				vector goal = ChaseGoal();
 				// a new path only when the goal moved, or a clearly shorter one: otherwise, with the enemy
 				// behind a long fence, the way flips from one end of it to the other and back (pacing)
-				if (m_DetourFor > 0 && m_Path.Count() > 0)
+				if (m_EntryStage == 2)
+				{
+					// through the door and inside: straight on (the navmesh would lead back out)
+					if (m_Path.Count() == 0 || (m_PathIdx >= m_Path.Count() - 1 && BotsUtil.Dist2D(m_PathGoal, goal) > 1.5))
+					{
+						if (m_PathIdx >= m_Path.Count())
+						{
+							m_Path.Clear();
+							m_PathIdx = 0;
+						}
+						m_Path.Insert(goal);
+						m_PathGoal = goal;
+					}
+				}
+				else if (m_DetourFor > 0 && m_Path.Count() > 0)
 					m_ReplanIn = 1;      // round a wall the navmesh does not know: no new path now
 				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 5)
 					PlanPath(goal);
@@ -299,6 +314,8 @@ class BotBrain : Managed
 				m_DetourFor -= dt;
 				m_NeedReplan = false;    // going round the end of the wall: the navmesh path would lead back into it
 			}
+			if (m_EntryStage == 2)
+				m_NeedReplan = false;    // inside the house: no navmesh path out again
 			if (m_NeedReplan && m_AvoidFor <= 0 && m_Path.Count() > 0)
 			{
 				m_NeedReplan = false;
@@ -321,7 +338,7 @@ class BotBrain : Managed
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && !StartDetour(pos, wantYaw))
+						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
 							StartAvoid(wantYaw);
 					}
 				}
@@ -878,7 +895,67 @@ class BotBrain : Managed
 			return false;
 		if (!CanSeeView(t))
 			return false;
-		return !BuildingBetween(t);
+		if (BuildingBetween(t))
+			return false;
+		return !BushBetween(t);
+	}
+
+	// a bush between (not the one the bot stands in): no seeing and no shooting through it.
+	// Bushes have no solid geometry, so they are looked for along the line by their size
+	float m_BushIn;
+	bool m_BushSaid;
+	EntityAI m_BushFor;
+
+	protected bool BushBetween(EntityAI t)
+	{
+		if (t == m_BushFor && m_BushIn > GetGame().GetTime())
+			return m_BushSaid;
+		m_BushFor = t;
+		m_BushIn = GetGame().GetTime() + 400;
+		m_BushSaid = BushOnLine(EyePos(), AimPoint(t));
+		return m_BushSaid;
+	}
+
+	protected bool BushOnLine(vector a, vector b)
+	{
+		vector ab = b - a;
+		float len2 = ab[0] * ab[0] + ab[2] * ab[2];
+		if (len2 < 4)
+			return false;
+		float len = Math.Sqrt(len2);
+		float steps = Math.Ceil(len / 5);
+		array<Object> objs = new array<Object>();
+		for (int i = 0; i <= steps; i++)
+		{
+			float fi = i;
+			float frac = fi / steps;
+			vector at = a + ab * frac;
+			objs.Clear();
+			GetGame().GetObjectsAtPosition(at, 4, objs, null);
+			foreach (Object o : objs)
+			{
+				if (!o || !o.IsBush())
+					continue;
+				vector mm[2];
+				o.ClippingInfo(mm);
+				vector c = o.ModelToWorld((mm[0] + mm[1]) * 0.5);
+				float halfW = Math.Min(mm[1][0] - mm[0][0], mm[1][2] - mm[0][2]) * 0.3;
+				float halfH = (mm[1][1] - mm[0][1]) * 0.5;
+				if (halfW < 0.3)
+					continue;
+				float u = ((c[0] - a[0]) * ab[0] + (c[2] - a[2]) * ab[2]) / len2;
+				u = Math.Clamp(u, 0, 1);
+				vector p = a + ab * u;
+				if (BotsUtil.Dist2D(p, a) < 1.5)
+					continue;                    // the bush the bot stands in / right at it
+				if (BotsUtil.Dist2D(p, c) > halfW)
+					continue;
+				if (p[1] > c[1] + halfH * 0.85 || p[1] < c[1] - halfH)
+					continue;                    // over the bush / under it
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// the head poked through a wall (standing pressed to it): from the chest to the eyes there is a wall
@@ -1760,6 +1837,145 @@ class BotBrain : Managed
 		return false;
 	}
 
+	// the enemy is inside a house: to its door first, open it, then in (the navmesh point nearest to him is
+	// often outside, by the wall: the bots stood there aiming at the wall)
+	Building m_EnemyHouse;
+	int m_EntryStage;        // 0 none, 1 to the door, 2 through it and inside
+	int m_EntryDoor;
+	vector m_EntryOut;
+	vector m_EntryIn;
+	float m_EntryCheckIn;
+	float m_EntryFor;
+
+	protected bool InsideBox(Object o, vector p)
+	{
+		vector mm[2];
+		o.ClippingInfo(mm);
+		vector l = o.WorldToModel(p);
+		if (l[0] < mm[0][0] + 0.3 || l[0] > mm[1][0] - 0.3)
+			return false;
+		if (l[2] < mm[0][2] + 0.3 || l[2] > mm[1][2] - 0.3)
+			return false;
+		return l[1] > mm[0][1] - 0.5 && l[1] < mm[1][1];
+	}
+
+	protected Building HouseAround(vector p)
+	{
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(p, 20, objs, null);
+		foreach (Object o : objs)
+		{
+			Building house = Building.Cast(o);
+			if (!house || house.GetDoorCount() == 0)
+				continue;
+			if (InsideBox(house, p))
+				return house;
+		}
+		return null;
+	}
+
+	protected bool PickEntry(Building h, vector pos)
+	{
+		vector mm[2];
+		h.ClippingInfo(mm);
+		vector centre = h.ModelToWorld((mm[0] + mm[1]) * 0.5);
+		float best = 1000000;
+		int bestD = -1;
+		int count = h.GetDoorCount();
+		for (int d = 0; d < count; d++)
+		{
+			if (h.IsDoorLocked(d))
+				continue;
+			vector dp = h.GetDoorSoundPos(d);
+			float dd = BotsUtil.Dist2D(dp, pos);
+			if (dd < best)
+			{
+				best = dd;
+				bestD = d;
+			}
+		}
+		if (bestD < 0)
+			return false;
+		vector door = h.GetDoorSoundPos(bestD);
+		vector outDir = door - centre;
+		outDir[1] = 0;
+		if (outDir.Length() < 0.1)
+			outDir = pos - door;
+		outDir[1] = 0;
+		outDir.Normalize();
+		m_EntryOut = door + outDir * 1.0;
+		m_EntryOut[1] = GetGame().SurfaceY(m_EntryOut[0], m_EntryOut[2]);
+		m_EntryIn = door - outDir * 1.3;
+		m_EntryIn[1] = door[1];
+		m_EntryDoor = bestD;
+		return true;
+	}
+
+	protected void UpdateEntry(float dt, vector pos)
+	{
+		if (m_EntryFor > 0)
+			m_EntryFor -= dt;
+		m_EntryCheckIn -= dt;
+		if (m_EntryCheckIn <= 0)
+		{
+			m_EntryCheckIn = 1;
+			Building h = null;
+			if (!m_Sees && m_Role != BotsRoleId.SNIPER)
+				h = HouseAround(m_LastSeenPos);
+			if (!h)
+			{
+				m_EnemyHouse = null;
+				m_EntryStage = 0;
+			}
+			else
+			{
+				if (h != m_EnemyHouse)
+				{
+					m_EnemyHouse = h;
+					m_EntryStage = 0;
+				}
+				if (InsideBox(h, pos))
+				{
+					m_EntryStage = 2;
+					m_EntryFor = 2;
+				}
+				else if (m_EntryStage == 2 && m_EntryFor <= 0)
+				{
+					m_EntryStage = 0;            // went past the door and not in: once more
+				}
+				if (m_EntryStage == 0 && PickEntry(h, pos))
+				{
+					m_EntryStage = 1;
+					m_Path.Clear();
+					m_ChaseHold = 0;
+					if (!s_EntryReported)
+					{
+						s_EntryReported = true;
+						Print("[Bots] the enemy is in a house " + h.GetType() + ": to its door " + m_EntryDoor + " at " + m_EntryOut);
+					}
+				}
+			}
+		}
+		if (m_EntryStage == 1 && BotsUtil.Dist2D(pos, m_EntryOut) < 1.4)
+		{
+			// at the door: open it, then straight in
+			if (m_EnemyHouse && !m_EnemyHouse.IsDoorOpen(m_EntryDoor) && !m_EnemyHouse.IsDoorOpening(m_EntryDoor))
+			{
+				m_EnemyHouse.OpenDoor(m_EntryDoor);
+				m_DoorWait = 0.8;
+			}
+			m_EntryStage = 2;
+			m_EntryFor = 7;
+			m_Path.Clear();
+			m_Path.Insert(m_EntryIn);
+			m_Path.Insert(m_LastSeenPos);
+			m_PathIdx = 0;
+			m_PathGoal = m_LastSeenPos;
+		}
+	}
+
+	static bool s_EntryReported;
+
 	// chasing without getting closer (8 s): the way is cut off - hold a position for a while
 	float m_ChaseHold;
 	float m_ChaseCheckIn;
@@ -1768,8 +1984,8 @@ class BotBrain : Managed
 
 	protected void ChaseProgress(float dt, vector pos)
 	{
-		if (m_DetourFor > 0)
-			return;                  // walking along a wall to its end: that is progress too
+		if (m_DetourFor > 0 || m_EntryStage > 0)
+			return;                  // walking along a wall to its end / round a house to its door: progress too
 		m_ChaseCheckIn -= dt;
 		if (m_ChaseCheckIn > 0)
 			return;
@@ -1792,6 +2008,8 @@ class BotBrain : Managed
 	protected vector ChaseGoal()
 	{
 		vector pos = m_Bot.GetPosition();
+		if (m_EntryStage == 1)
+			return m_EntryOut;
 		if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 12)
 			return m_LastSeenPos;
 		// the line stands across the way from the camp to the enemy
