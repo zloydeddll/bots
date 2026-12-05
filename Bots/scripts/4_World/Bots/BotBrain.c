@@ -231,8 +231,20 @@ class BotBrain : Managed
 				wantYaw = toLast.VectorToAngles()[0];
 				turn = true;
 			}
+			else if (m_ChaseHold > 0 && !m_Sees)
+			{
+				// the way to him leads nowhere (a fence, a closed yard): a position here, the gun at where
+				// he is, instead of running up and down the wall
+				m_ChaseHold -= dt;
+				raise = true;
+				vector toHeld = m_LastSeenPos - pos;
+				wantYaw = toHeld.VectorToAngles()[0];
+				turn = true;
+				m_Path.Clear();
+			}
 			else if (m_Role != BotsRoleId.SNIPER && BotsUtil.Dist2D(pos, ChaseGoal()) > 2)
 			{
+				ChaseProgress(dt, pos);
 				// run where it was seen last, along the navmesh, each to his own side of it (no crowd);
 				// the last metres walking with the weapon up (snipers stay at the camp)
 				vector goal = ChaseGoal();
@@ -1683,6 +1695,32 @@ class BotBrain : Managed
 			SetTarget(shooter);
 	}
 
+	// chasing without getting closer (8 s): the way is cut off - hold a position for a while
+	float m_ChaseHold;
+	float m_ChaseCheckIn;
+	float m_ChaseLastDist = -1;
+	int m_ChaseNoGain;
+
+	protected void ChaseProgress(float dt, vector pos)
+	{
+		m_ChaseCheckIn -= dt;
+		if (m_ChaseCheckIn > 0)
+			return;
+		m_ChaseCheckIn = 4;
+		float dNow = BotsUtil.Dist2D(pos, m_LastSeenPos);
+		if (m_ChaseLastDist >= 0 && dNow > m_ChaseLastDist - 1.5 && dNow < 40)
+			m_ChaseNoGain++;
+		else
+			m_ChaseNoGain = 0;
+		m_ChaseLastDist = dNow;
+		if (m_ChaseNoGain >= 2)
+		{
+			m_ChaseNoGain = 0;
+			m_ChaseLastDist = -1;
+			m_ChaseHold = Math.RandomFloat(10, 16);
+		}
+	}
+
 	// where to run when the enemy is out of sight: his last place, a few metres to the own side of it
 	protected vector ChaseGoal()
 	{
@@ -1822,14 +1860,14 @@ class BotBrain : Managed
 		int last;
 		if (s_CampFlashAt.Find(m_CampId, last) && now - last < 8000)
 			return;
-		vector at = foePos;
-		if (hidden)
-			at = m_LastSeenPos;
-		bool ok = StartThrow(at);
+		// (the animation of the throw cannot be played for a bot: the rifle does not leave its hands)
+		bool ok = ThrowFlash(foePos);
+		if (!ok && hidden && BotsUtil.Dist2D(m_LastSeenPos, foePos) > 2)
+			ok = ThrowFlash(m_LastSeenPos);
 		if (s_FlashLogs < 10)
 		{
 			s_FlashLogs++;
-			Print("[Bots] camp " + m_CampId + ": a flashbang at " + foeDist + " m, hidden=" + B(hidden) + " start=" + B(ok) + " cmd " + m_Bot.GetCurrentCommandID());
+			Print("[Bots] camp " + m_CampId + ": a flashbang at " + foeDist + " m, hidden=" + B(hidden) + " thrown=" + B(ok) + " (no = no free way for it)");
 		}
 		if (ok)
 		{
@@ -1839,29 +1877,22 @@ class BotBrain : Managed
 	}
 
 	// a flashbang over a short arc to the spot, it goes off 1.8 s after the throw
+	// a flashbang only when it really gets there: an arc (flat - through a window or a door, high - over a
+	// fence) that hits nothing on the way; none of them free - no throw (no grenades bouncing back to the own)
 	protected bool ThrowFlash(vector at)
 	{
 		vector from = EyePos() + Vector(0, 0.2, 0);
 		vector flat = at - from;
 		flat[1] = 0;
 		float d = flat.Length();
-		if (d < 3)
+		if (d < 4 || d > 26)
 			return false;
+		if (MateNear(at, 6))
+			return false;                    // a camp mate is there
 		flat.Normalize();
-		from = from + flat * 0.6;
-		float h = at[1] + 0.3 - from[1];
-		float g = 9.81;
-		float ang = 35 * Math.DEG2RAD;
-		float den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
-		if (den <= 0.1)
-		{
-			ang = 55 * Math.DEG2RAD;
-			den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
-			if (den <= 0.1)
-				return false;
-		}
-		float v = Math.Sqrt(g * d * d / den);
-		if (v > 25)
+		from = from + flat * 0.4;
+		vector vel;
+		if (!ClearArc(from, at, vel))
 			return false;
 		Grenade_Base nade = Grenade_Base.Cast(GetGame().CreateObjectEx("FlashGrenade", from, ECE_CREATEPHYSICS));
 		if (!nade)
@@ -1870,11 +1901,73 @@ class BotBrain : Managed
 		float mass = GetGame().ConfigGetFloat("CfgVehicles FlashGrenade weight") / 1000;
 		if (mass <= 0)
 			mass = 0.35;
-		vector vel = flat * (v * Math.Cos(ang)) + Vector(0, v * Math.Sin(ang), 0);
 		nade.ThrowPhysically(null, vel * mass, false);
 		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(nade.ActivateImmediate, 1800, false);
 		Print("[Bots] camp " + m_CampId + ": a flashbang thrown " + Math.Round(d) + " m");
 		return true;
+	}
+
+	protected bool ClearArc(vector from, vector at, out vector vel)
+	{
+		vector flat = at - from;
+		flat[1] = 0;
+		float d = flat.Length();
+		flat.Normalize();
+		float h = at[1] + 0.3 - from[1];
+		float g = 9.81;
+		array<float> angles = {15, 25, 35, 45, 55, 65};
+		foreach (float deg : angles)
+		{
+			float ang = deg * Math.DEG2RAD;
+			float den = 2 * Math.Cos(ang) * Math.Cos(ang) * (d * Math.Tan(ang) - h);
+			if (den <= 0.1)
+				continue;
+			float v = Math.Sqrt(g * d * d / den);
+			if (v > 22)
+				continue;
+			float vx = v * Math.Cos(ang);
+			float vy = v * Math.Sin(ang);
+			float total = d / vx;
+			bool free = true;
+			vector prev = from;
+			for (int step = 1; step <= 14; step++)
+			{
+				float t = total * step / 14;
+				vector next = from + flat * (vx * t) + Vector(0, vy * t - 0.5 * g * t * t, 0);
+				if (vector.Distance(next, at) < 1.2)
+					break;                       // there
+				vector contact;
+				if (SolidHit(prev, next, null, contact))
+				{
+					free = false;
+					break;
+				}
+				prev = next;
+			}
+			if (!free)
+				continue;
+			vel = flat * vx + Vector(0, vy, 0);
+			return true;
+		}
+		return false;
+	}
+
+	protected bool MateNear(vector spot, float radius)
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return false;
+		array<PlayerBase> all = srv.AliveBots();
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || !mate.IsAlive())
+				continue;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (mb && mb.m_Faction == m_Faction && vector.Distance(mate.GetPosition(), spot) < radius)
+				return true;
+		}
+		return false;
 	}
 
 	// ---------------------------------------------------------------- pushing as a group

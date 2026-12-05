@@ -63,8 +63,12 @@ modded class PlayerBase
 		}
 	}
 
+	EntityAI m_BotsGun;
+
 	override void EEKilled(Object killer)
 	{
+		if (m_BotsBrain && GetGame().IsServer())
+			m_BotsGun = GetHumanInventory().GetEntityInHands();   // before it falls out of the hands
 		super.EEKilled(killer);
 		if (m_BotsBrain && GetGame().IsServer())
 		{

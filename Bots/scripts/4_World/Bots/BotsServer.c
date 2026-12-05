@@ -25,6 +25,7 @@ class BotsCampState
 class BotsCorpse
 {
 	PlayerBase Body;
+	EntityAI Gun;                // the weapon it held: it falls next to the body and goes away with it
 	float RemoveAt;
 };
 
@@ -203,6 +204,13 @@ class BotsServer
 			}
 			if (m_Time >= body.RemoveAt)
 			{
+				// the weapon goes too, unless a player picked it up
+				if (body.Gun)
+				{
+					EntityAI gunRoot = body.Gun.GetHierarchyRoot();
+					if (gunRoot == body.Gun || gunRoot == body.Body)
+						GetGame().ObjectDelete(body.Gun);
+				}
 				GetGame().ObjectDelete(body.Body);
 				m_Corpses.Remove(c);
 			}
@@ -470,6 +478,7 @@ class BotsServer
 		}
 		BotsCorpse body = new BotsCorpse();
 		body.Body = bot;
+		body.Gun = bot.m_BotsGun;
 		body.RemoveAt = GetGame().GetTickTime() + m_Cfg.Global.CorpseMinutes * 60;
 		m_Corpses.Insert(body);
 	}
