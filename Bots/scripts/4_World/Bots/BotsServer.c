@@ -239,6 +239,9 @@ class BotsServer
 			BotsCorpse body = m_Corpses[c];
 			if (!body.Body)
 			{
+				// the body is gone some other way (an admin deleted it...): the weapon on the ground goes too
+				if (body.Gun && body.Gun.GetHierarchyRoot() == body.Gun)
+					GetGame().ObjectDelete(body.Gun);
 				m_Corpses.Remove(c);
 				continue;
 			}
@@ -520,6 +523,10 @@ class BotsServer
 		body.Body = bot;
 		body.Gun = bot.m_BotsGun;
 		body.RemoveAt = GetGame().GetTickTime() + m_Cfg.Global.CorpseMinutes * 60;
+		// a restart forgets this list: the game itself then removes the weapon lying on the ground
+		// after the same time (taken by a player, it gets the normal lifetime again)
+		if (body.Gun)
+			body.Gun.SetLifetime(m_Cfg.Global.CorpseMinutes * 60 + 60);
 		m_Corpses.Insert(body);
 	}
 
