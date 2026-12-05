@@ -94,7 +94,17 @@ modded class PlayerBase
 					vector impactNormal;
 					vector impactDir;
 					string impactSurface;
-					if (ctx.Read(shotImpact) && shotImpact && ctx.Read(impactAt) && ctx.Read(impactNormal) && ctx.Read(impactDir) && ctx.Read(impactSurface))
+					if (!ctx.Read(shotImpact))
+						return;
+					if (shotImpact)
+					{
+						if (!ctx.Read(impactAt) || !ctx.Read(impactNormal) || !ctx.Read(impactDir) || !ctx.Read(impactSurface))
+							return;
+					}
+					vector tracerEnd;
+					if (ctx.Read(tracerEnd))
+						BotsClient.PlayTracer(this, tracerEnd);
+					if (shotImpact)
 						BotsClient.PlayImpact(shotAmmo, impactAt, impactNormal, impactDir, impactSurface);
 				}
 			}

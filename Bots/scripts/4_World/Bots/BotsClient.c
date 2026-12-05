@@ -68,6 +68,26 @@ class BotsClient
 		ItemBase.PlayFireParticles(wpn, mi, ammo, wpn, suppressor, "CfgWeapons");
 	}
 
+	// a tracer: a glowing point flying from the muzzle to where the bullet goes
+	static void PlayTracer(PlayerBase bot, vector to)
+	{
+		if (BotsTracer.s_Alive >= 16)
+			return;
+		vector from = bot.GetPosition() + Vector(0, 1.5, 0);
+		Weapon_Base wpn = Weapon_Base.Cast(bot.GetHumanInventory().GetEntityInHands());
+		if (wpn)
+		{
+			vector muzzle = wpn.GetSelectionPositionMS("usti hlavne");
+			if (muzzle != vector.Zero)
+				from = wpn.ModelToWorld(muzzle);
+		}
+		if (vector.Distance(from, to) < 3)
+			return;
+		BotsTracer tracer = BotsTracer.Cast(ScriptedLightBase.CreateLight(BotsTracer, from));
+		if (tracer)
+			tracer.Fly(from, to);
+	}
+
 	// where a bot's bullet landed: the dust / splinters of the game's hit effect and a hit sound (a bot's
 	// bullet is a ray on the server, so the game itself shows nothing there)
 	static ref map<string, string> s_ImpactSounds;
@@ -239,5 +259,57 @@ class BotsClient
 			rpc.Write(number);
 		}
 		rpc.Send(p, BOTS_RPC, true, null);
+	}
+};
+
+// the glowing point of a tracer round (client only): flies 330 m/s along the bullet's way
+class BotsTracer extends PointLightBase
+{
+	static int s_Alive;
+	vector m_From;
+	vector m_To;
+	float m_Done;
+	float m_Len = 1;
+
+	void BotsTracer()
+	{
+		s_Alive++;
+		SetLifetime(1.2);
+		SetVisibleDuringDaylight(true);
+		SetRadiusTo(3);
+		SetBrightnessTo(5);
+		SetCastShadow(false);
+		SetAmbientColor(1.0, 0.4, 0.1);
+		SetDiffuseColor(1.0, 0.4, 0.1);
+		SetFlareVisible(true);
+	}
+
+	void ~BotsTracer()
+	{
+		s_Alive--;
+	}
+
+	void Fly(vector from, vector to)
+	{
+		m_From = from;
+		m_To = to;
+		m_Len = Math.Max(1, vector.Distance(from, to));
+		m_Done = 0;
+		SetPosition(from);
+	}
+
+	override void OnFrameLightSource(IEntity other, float timeSlice)
+	{
+		if (m_Done >= 1)
+			return;
+		m_Done += timeSlice * 330 / m_Len;
+		if (m_Done >= 1)
+		{
+			SetPosition(m_To);
+			SetBrightnessTo(0);
+			Destroy();
+			return;
+		}
+		SetPosition(m_From + (m_To - m_From) * m_Done);
 	}
 };

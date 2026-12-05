@@ -3041,6 +3041,7 @@ class BotBrain : Managed
 		vector impactAt;
 		vector impactNormal;
 		Object impactObj = null;
+		vector tracerEnd = to;        // where the tracer flies to
 		// a window: the bot sees the enemy through it (the view goes through glass), so the bullet
 		// goes through the house's glass too (a wall would also block the view)
 		for (int pass = 0; pass < 4; pass++)
@@ -3065,6 +3066,7 @@ class BotBrain : Managed
 				if (hits.Count() == 0)
 				{
 					impact = true;                         // the ground
+					tracerEnd = contact;
 					impactAt = contact;
 					impactNormal = contactDir;
 					break;
@@ -3082,6 +3084,7 @@ class BotBrain : Managed
 			EntityAI firstEnt = EntityAI.Cast(first);
 			if (firstEnt)
 				victim = firstEnt.GetHierarchyRoot();
+			tracerEnd = contact;
 			if (!first.IsMan() && !DayZCreature.Cast(first))
 			{
 				impact = true;
@@ -3107,6 +3110,7 @@ class BotBrain : Managed
 			rpc.Write(dir);
 			rpc.Write(ImpactSurface(impactObj, impactAt));
 		}
+		rpc.Write(tracerEnd);
 		rpc.Send(m_Bot, BOTS_SHOT_RPC, false, null);
 
 		if (!victim || !victim.IsAlive() || victim == m_Bot)
