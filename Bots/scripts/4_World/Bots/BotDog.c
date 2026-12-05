@@ -244,6 +244,8 @@ class BotDog : Managed
 			BotBrain hb = m_Handler.Bots_GetBrain();
 			if (hb && hb.m_State == BotBrainState.COMBAT && hb.m_Target && hb.m_Target.IsAlive())
 				want = hb.m_Target;
+			if (want && BotBrain.HoldsFireAt(want))
+				want = null;             // a hand up: the dog stays at the handler's side
 		}
 		if (!want && m_OwnTarget && m_OwnTarget.IsAlive())
 			want = m_OwnTarget;
@@ -356,6 +358,8 @@ class BotDog : Managed
 			return;
 		if (!other && !pb.GetIdentity())
 			return;
+		if (!other)
+			BotBrain.EndPeace(pb);   // hurt the dog with a hand up: no peace any more
 		if (!other && BotBrain.KpkFriendOf(pb, m_Faction))
 			BotBrain.MarkTraitor(pb, m_Faction);   // one of the own group hurt the dog: an enemy for a while
 		m_OwnTarget = pb;

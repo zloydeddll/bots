@@ -651,6 +651,45 @@ class BotBrain : Managed
 		return until > GetGame().GetTime();
 	}
 
+	// a player with a hand raised (F1) or hands up: the bots stay on him (aim, follow) but do not shoot,
+	// until 15 s after he lowers it; one shot at a bot ends it
+	static ref map<string, int> s_PeaceUntil;
+	static const int PEACE_MS = 15000;
+
+	static bool HoldsFireAt(EntityAI t)
+	{
+		PlayerBase pb = PlayerBase.Cast(t);
+		if (!pb || !pb.GetIdentity() || pb.Bots_GetBrain())
+			return false;
+		if (!s_PeaceUntil)
+			s_PeaceUntil = new map<string, int>();
+		string id = pb.GetIdentity().GetPlainId();
+		int now = GetGame().GetTime();
+		EmoteManager em = pb.GetEmoteManager();
+		if (em)
+		{
+			int gesture = em.Bots_Gesture();
+			if (gesture == EmoteConstants.ID_EMOTE_GREETING || gesture == EmoteConstants.ID_EMOTE_SURRENDER)
+			{
+				int was;
+				if (!s_PeaceUntil.Find(id, was) || was < now)
+					Print("[Bots] " + pb.GetIdentity().GetName() + " raised a hand: the bots hold fire");
+				s_PeaceUntil.Set(id, now + PEACE_MS);
+				return true;
+			}
+		}
+		int until;
+		if (s_PeaceUntil.Find(id, until))
+			return until > now;
+		return false;
+	}
+
+	static void EndPeace(PlayerBase pb)
+	{
+		if (s_PeaceUntil && pb && pb.GetIdentity())
+			s_PeaceUntil.Remove(pb.GetIdentity().GetPlainId());
+	}
+
 	static bool KpkFriendOf(PlayerBase pb, int faction)
 	{
 		if (IsTraitor(pb, faction))
@@ -724,6 +763,8 @@ class BotBrain : Managed
 			return;
 		// one of the own KPK group shot at us: for a while he is an enemy too
 		PlayerBase friendShooter = PlayerBase.Cast(shooter);
+		if (friendShooter && !friendShooter.Bots_GetBrain())
+			EndPeace(friendShooter);            // shot at us with a hand up: no peace any more
 		if (friendShooter && !friendShooter.Bots_GetBrain() && KpkFriend(friendShooter))
 			MarkTraitor(friendShooter, m_Faction);
 		if (!IsValidTarget(shooter))
@@ -1668,6 +1709,8 @@ class BotBrain : Managed
 	{
 		if (m_Role != BotsRoleId.RIFLEMAN || m_FlashIn > 0 || !m_Target || !m_Target.IsMan())
 			return;
+		if (HoldsFireAt(m_Target))
+			return;
 		m_FlashIn = 2;
 		vector pos = m_Bot.GetPosition();
 		vector foePos = m_Target.GetPosition();
@@ -2346,6 +2389,8 @@ class BotBrain : Managed
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn || m_ReloadIn >= 0 || !m_Target)
 			return;
+		if (HoldsFireAt(m_Target))
+			return;                  // a hand up: aims at him, does not shoot
 		// only with the weapon up and the body turned to the target (no shots over the shoulder / with the back)
 		if (!m_Bot.IsRaised())
 			return;
