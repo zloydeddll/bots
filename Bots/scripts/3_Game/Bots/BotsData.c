@@ -13,11 +13,14 @@ class BotsMsg
 	static const int RESPAWN_CAMP = 5;   // camp id: all its bots again, now
 	static const int TELEPORT = 6;       // camp id: put me next to it
 	static const int SAVE_GLOBAL = 7;    // json of BotsGlobal
+	static const int NEW_FACTION = 8;    // a new faction, a copy of the loadouts of faction I1
+	static const int DELETE_FACTION = 9; // faction id (not while a camp uses it)
 	// server -> client
 	static const int DATA = 20;          // the settings (json in chunks)
 	static const int MSG = 21;           // a line for the status of the window
 };
 
+// the two factions a new file starts with (more are made in the VPP window)
 class BotsFactionId
 {
 	static const int MILITARY = 0;
@@ -64,6 +67,9 @@ class BotsFaction
 	string Name;
 	string Bodies;               // character classes (faces), one at random: SurvivorM_Mirek, SurvivorM_Boris...
 	ref array<ref BotsRole> Roles = new array<ref BotsRole>();
+	bool MobSafe;                // infected and mutants do not attack them (and they leave them alone too)
+	bool PsiImmune;              // the psi field (mod Psi Zone) does not hurt them
+	string FriendGroups;         // KPK groups (id or name, comma between) whose players they do not attack
 
 	BotsRole Role(int role)
 	{
@@ -121,8 +127,9 @@ class BotsGlobal
 
 class BotsConfig
 {
-	int Version = 5;
+	int Version = 6;
 	int NextCampId = 1;
+	int NextFactionId = 2;
 	ref BotsGlobal Global = new BotsGlobal();
 	ref array<ref BotsFaction> Factions = new array<ref BotsFaction>();
 	ref array<ref BotsCamp> Camps = new array<ref BotsCamp>();
@@ -135,6 +142,27 @@ class BotsConfig
 				return f;
 		}
 		return null;
+	}
+
+	string FactionName(int id)
+	{
+		BotsFaction f = Faction(id);
+		if (!f)
+			return "?";
+		return f.Name;
+	}
+
+	// the faction after this one in the list (the button that switches the faction)
+	int NextFaction(int id)
+	{
+		if (Factions.Count() == 0)
+			return id;
+		for (int i = 0; i < Factions.Count(); i++)
+		{
+			if (Factions[i].Id == id)
+				return Factions[(i + 1) % Factions.Count()].Id;
+		}
+		return Factions[0].Id;
 	}
 
 	BotsCamp Camp(int id)
@@ -156,15 +184,35 @@ class BotsConfig
 			Factions = new array<ref BotsFaction>();
 		if (!Camps)
 			Camps = new array<ref BotsCamp>();
-		for (int id = 0; id < BotsFactionId.COUNT; id++)
+		// a new file: the military and Monolith; an old one keeps what it has
+		if (Factions.Count() == 0)
 		{
-			BotsFaction def = BotsDefaults.MakeFaction(id);
-			BotsFaction f = Faction(id);
-			if (!f)
+			for (int id = 0; id < BotsFactionId.COUNT; id++)
+				Factions.Insert(BotsDefaults.MakeFaction(id));
+		}
+		// version 6: the factions are made in the window; the two old ones get what they did before
+		if (Version < 6)
+		{
+			foreach (BotsFaction of : Factions)
 			{
-				Factions.Insert(def);
-				continue;
+				if (!of)
+					continue;
+				if (of.Id == BotsFactionId.MILITARY)
+					of.FriendGroups = "oksop, nii";
+				else if (of.Id == BotsFactionId.MONOLITH)
+				{
+					of.FriendGroups = "monolith";
+					of.PsiImmune = true;
+				}
 			}
+		}
+		foreach (BotsFaction f : Factions)
+		{
+			if (!f)
+				continue;
+			BotsFaction def = BotsDefaults.MakeFaction(f.Id);
+			if (f.Id >= NextFactionId)
+				NextFactionId = f.Id + 1;
 			if (!f.Roles)
 				f.Roles = new array<ref BotsRole>();
 			// an old file: role 2 is the removed grenadier -> the heavy fighter
@@ -192,7 +240,7 @@ class BotsConfig
 					hf.Roles[BotsRoleId.HEAVY].Health = 300;
 			}
 		}
-		Version = 5;
+		Version = 6;
 		foreach (BotsCamp c : Camps)
 		{
 			if (addDogs)
@@ -212,7 +260,9 @@ class BotsDefaults
 	{
 		if (id == BotsFactionId.MONOLITH)
 			return "Монолит";
-		return "Военные";
+		if (id == BotsFactionId.MILITARY)
+			return "Военные";
+		return "Фракция " + id;
 	}
 
 	static string RoleName(int role)
@@ -230,8 +280,12 @@ class BotsDefaults
 		f.Id = id;
 		f.Name = FactionName(id);
 		f.Bodies = "SurvivorM_Mirek, SurvivorM_Boris, SurvivorM_Denis, SurvivorM_Peter, SurvivorM_Oliver";
+		if (id == BotsFactionId.MILITARY)
+			f.FriendGroups = "oksop, nii";
 		if (id == BotsFactionId.MONOLITH)
 		{
+			f.FriendGroups = "monolith";
+			f.PsiImmune = true;
 			f.Roles.Insert(new BotsRole("Стрелок", "M4A1", "M4_OEBttstck, M4_PlasticHndgrd, M68Optic", "Mag_STANAG_30Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet", 150, 0.6));
 			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, GhillieHood_Woodland", 350, 0.7));
 			f.Roles.Insert(MakeHeavy("TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, GP5GasMask, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet"));

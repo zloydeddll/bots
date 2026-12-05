@@ -483,7 +483,10 @@ class BotBrain : Managed
 		if (m_Bot.GetStatWater())
 			m_Bot.GetStatWater().Set(m_Bot.GetStatWater().GetMax());
 		#ifdef PSIZONE
-		if (m_Faction != BotsFactionId.MONOLITH)
+		BotsFaction psiFac = null;
+		if (BotsServer.Get())
+			psiFac = BotsServer.Get().FactionData(m_Faction);
+		if (!psiFac || !psiFac.PsiImmune)
 		{
 			float psi = PsiAt(m_Bot.GetPosition());
 			BotsServer psiSrv = BotsServer.Get();
@@ -599,7 +602,7 @@ class BotBrain : Managed
 			}
 		}
 		// mutants and infected near the bot (looked for about once a second: a search around is not cheap)
-		if (!best && g && g.MutantRange > 0 && m_ThinkCount % 3 == 0)
+		if (!best && g && g.MutantRange > 0 && m_ThinkCount % 3 == 0 && !MobSafe())
 			best = FindMutant(g, bestDist);
 		if (best)
 		{
@@ -607,6 +610,16 @@ class BotBrain : Managed
 			if (srv)
 				srv.Alert(m_CampId, best, m_Bot);
 		}
+	}
+
+	// infected and mutants leave this faction alone, and it leaves them alone
+	bool MobSafe()
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv)
+			return false;
+		BotsFaction fac = srv.FactionData(m_Faction);
+		return fac && fac.MobSafe;
 	}
 
 	protected EntityAI FindMutant(BotsGlobal g, float maxDist)
@@ -768,10 +781,11 @@ class BotBrain : Managed
 		KPK_Faction f = kpk.FactionOf(pb.GetIdentity().GetPlainId());
 		if (!f || f.Id == "")
 			return false;
-		if (faction == BotsFactionId.MONOLITH)
-			return f.Id == kpk.m_Settings.MonolithFaction;
-		// the military spare their own (ОКСОП) and the scientists
-		return f.Id == kpk.m_Settings.MilitaryFaction || f.Id == kpk.m_Settings.ScienceFaction;
+		// the groups written at the faction in the Bots window (id or name)
+		BotsServer srv = BotsServer.Get();
+		if (!srv)
+			return false;
+		return srv.IsFriendGroup(faction, f.Id, f.Name);
 #else
 		return false;
 #endif

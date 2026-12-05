@@ -22,6 +22,22 @@ modded class PlayerBase
 		return m_BotsBrain;
 	}
 
+	// a faction that infected / mutants leave alone: they do not pick its bots as a target
+	override bool CanBeTargetedByAI(EntityAI ai)
+	{
+		if (m_BotsBrain && ai && m_BotsBrain.MobSafe())
+		{
+			if (DayZInfected.Cast(ai))
+				return false;
+			AnimalBase beast = AnimalBase.Cast(ai);
+			if (beast && !beast.Bots_GetDog())
+				return false;
+			if (DayZCreature.Cast(ai) && !beast)
+				return false;
+		}
+		return super.CanBeTargetedByAI(ai);
+	}
+
 	bool Bots_IsBot()
 	{
 		return m_BotsFaction > 0;

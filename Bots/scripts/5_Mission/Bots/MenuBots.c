@@ -5,7 +5,7 @@ modded class VPPAdminHud
 	override void DefineButtons()
 	{
 		super.DefineButtons();
-		InsertButton("MenuBots", "Bots", "set:dayz_gui_vpp image:vpp_icon_players", "Боты: лагеря группировок (военные, Монолит), их снаряжение");
+		InsertButton("MenuBots", "Bots", "set:dayz_gui_vpp image:vpp_icon_players", "Боты: лагеря, фракции и их снаряжение");
 	}
 };
 
@@ -76,6 +76,14 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdAccuracy;
 	protected ButtonWidget m_BtnSaveGear;
 	protected ButtonWidget m_BtnGearReset;
+	protected ButtonWidget m_BtnNewFaction;
+	protected ButtonWidget m_BtnDelFaction;
+	protected EditBoxWidget m_EdFacName;
+	protected EditBoxWidget m_EdFriends;
+	protected ButtonWidget m_BtnMobSafe;
+	protected ButtonWidget m_BtnPsiImmune;
+	protected int m_DelFacArm = -1;
+	protected bool m_PickNewFaction;
 
 	// common
 	protected EditBoxWidget m_EdSpawnDist;
@@ -113,7 +121,7 @@ class MenuBots extends AdminHudSubMenu
 			BotsTextBox.SetShared(sharedCaret, sharedMeasure);
 		}
 		m_TabBtnCamps = MkButton(false, "Лагеря", 0.0, 0.0, 0.15, 0.05);
-		m_TabBtnGear = MkButton(false, "Снаряжение", 0.155, 0.0, 0.15, 0.05);
+		m_TabBtnGear = MkButton(false, "Фракции", 0.155, 0.0, 0.15, 0.05);
 		m_TabBtnCommon = MkButton(false, "Общее", 0.31, 0.0, 0.15, 0.05);
 		m_Status = MkLabel(false, "", 0.47, 0.0, 0.53, 0.05);
 		if (m_Status)
@@ -356,6 +364,12 @@ class MenuBots extends AdminHudSubMenu
 		m_EdAccuracy = null;
 		m_BtnSaveGear = null;
 		m_BtnGearReset = null;
+		m_BtnNewFaction = null;
+		m_BtnDelFaction = null;
+		m_EdFacName = null;
+		m_EdFriends = null;
+		m_BtnMobSafe = null;
+		m_BtnPsiImmune = null;
 		m_EdSpawnDist = null;
 		m_EdDespawnDist = null;
 		m_EdCorpse = null;
@@ -414,33 +428,42 @@ class MenuBots extends AdminHudSubMenu
 
 	protected void BuildGear()
 	{
-		m_BtnGearFaction = MkButton(true, "", 0.0, 0.07, 0.3, 0.05);
-		m_BtnRole0 = MkButton(true, BotsDefaults.RoleName(0), 0.32, 0.07, 0.22, 0.05);
-		m_BtnRole1 = MkButton(true, BotsDefaults.RoleName(1), 0.55, 0.07, 0.22, 0.05);
-		m_BtnRole2 = MkButton(true, BotsDefaults.RoleName(2), 0.78, 0.07, 0.22, 0.05);
+		m_BtnGearFaction = MkButton(true, "", 0.0, 0.07, 0.5, 0.05);
+		m_BtnNewFaction = MkButton(true, "Новая фракция", 0.51, 0.07, 0.24, 0.05);
+		m_BtnDelFaction = MkButton(true, "Удалить", 0.76, 0.07, 0.24, 0.05);
 
 		float lw = 0.18;
 		float ex = lw;
 		float ew = 0.82;
-		MkLabel(true, "Лица (вся фракция)", 0.0, 0.14, lw, 0.05);
-		m_EdBodies = MkLongEdit(ex, 0.14, ew, 0.08);
-		MkLabel(true, "Оружие", 0.0, 0.24, lw, 0.05);
-		m_EdWeapon = MkLongEdit(ex, 0.24, 0.35, 0.05);
-		MkLabel(true, "Магазин", 0.55, 0.24, 0.1, 0.05);
-		m_EdAmmo = MkLongEdit(0.65, 0.24, 0.35, 0.05);
-		MkLabel(true, "На оружие", 0.0, 0.31, lw, 0.05);
-		m_EdAtts = MkLongEdit(ex, 0.31, ew, 0.08);
-		MkLabel(true, "Одежда и вещи", 0.0, 0.41, lw, 0.05);
-		m_EdGear = MkLongEdit(ex, 0.41, ew, 0.2);
-		MkLabel(true, "Дальность, м", 0.0, 0.63, lw, 0.05);
-		m_EdRange = MkEdit(ex, 0.63, 0.12, 0.05);
-		MkLabel(true, "Меткость, %", 0.34, 0.63, 0.14, 0.05);
-		m_EdAccuracy = MkEdit(0.48, 0.63, 0.12, 0.05);
-		m_BtnSaveGear = MkButton(true, "Сохранить фракцию", 0.0, 0.71, 0.4, 0.06);
-		m_BtnGearReset = MkButton(true, "Отменить правки", 0.42, 0.71, 0.3, 0.06);
-		MultilineTextWidget hint = MkText(0.0, 0.79, 1.0, 0.17);
+		MkLabel(true, "Название", 0.0, 0.13, lw, 0.05);
+		m_EdFacName = MkLongEdit(ex, 0.13, 0.32, 0.05);
+		m_BtnMobSafe = MkButton(true, "", 0.51, 0.13, 0.24, 0.05);
+		m_BtnPsiImmune = MkButton(true, "", 0.76, 0.13, 0.24, 0.05);
+		MkLabel(true, "Не трогают гп КПК", 0.0, 0.19, lw, 0.05);
+		m_EdFriends = MkLongEdit(ex, 0.19, ew, 0.05);
+
+		m_BtnRole0 = MkButton(true, BotsDefaults.RoleName(0), 0.0, 0.26, 0.33, 0.05);
+		m_BtnRole1 = MkButton(true, BotsDefaults.RoleName(1), 0.335, 0.26, 0.33, 0.05);
+		m_BtnRole2 = MkButton(true, BotsDefaults.RoleName(2), 0.67, 0.26, 0.33, 0.05);
+		MkLabel(true, "Лица (вся фракция)", 0.0, 0.33, lw, 0.05);
+		m_EdBodies = MkLongEdit(ex, 0.33, ew, 0.06);
+		MkLabel(true, "Оружие", 0.0, 0.40, lw, 0.05);
+		m_EdWeapon = MkLongEdit(ex, 0.40, 0.35, 0.05);
+		MkLabel(true, "Магазин", 0.55, 0.40, 0.1, 0.05);
+		m_EdAmmo = MkLongEdit(0.65, 0.40, 0.35, 0.05);
+		MkLabel(true, "На оружие", 0.0, 0.46, lw, 0.05);
+		m_EdAtts = MkLongEdit(ex, 0.46, ew, 0.06);
+		MkLabel(true, "Одежда и вещи", 0.0, 0.53, lw, 0.05);
+		m_EdGear = MkLongEdit(ex, 0.53, ew, 0.14);
+		MkLabel(true, "Дальность, м", 0.0, 0.68, lw, 0.05);
+		m_EdRange = MkEdit(ex, 0.68, 0.12, 0.05);
+		MkLabel(true, "Меткость, %", 0.34, 0.68, 0.14, 0.05);
+		m_EdAccuracy = MkEdit(0.48, 0.68, 0.12, 0.05);
+		m_BtnSaveGear = MkButton(true, "Сохранить фракцию", 0.0, 0.75, 0.4, 0.06);
+		m_BtnGearReset = MkButton(true, "Отменить правки", 0.42, 0.75, 0.3, 0.06);
+		MultilineTextWidget hint = MkText(0.0, 0.82, 1.0, 0.17);
 		if (hint)
-			hint.SetText("Классы через запятую. «A|B|C» на одном месте — один из них случайно (боты выглядят по-разному). Оружие, например AKM, SVD, M79; «На оружие» — приклад, цевьё, прицел; «Магазин» — например Mag_AKM_30Rnd, для M79 Ammo_40mm_Explosive (пусто — любой подходящий). Патроны у ботов не кончаются. Сохранение переодевает все лагеря фракции.");
+			hint.SetText("«Не трогают гп КПК» — группировки КПК (id или название через запятую), по игрокам которых боты не стреляют, например: oksop, nii. Мобы — заражённые и мутанты. Классы через запятую, «A|B|C» — один из них случайно. Патроны у ботов не кончаются. Сохранение обновляет все лагеря фракции.");
 	}
 
 	protected void BuildCommon()
@@ -458,7 +481,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdMutantRange = MkEdit(lw, 0.36, 0.12, 0.05);
 		MkLabel(true, "Мутанты (слова в классе)", 0.0, 0.43, lw, 0.05);
 		m_EdMutants = MkLongEdit(lw, 0.43, 0.6, 0.08);
-		MkLabel(true, "Пси-урон военным, HP/с", 0.0, 0.53, lw, 0.05);
+		MkLabel(true, "Пси-урон ботам, HP/с", 0.0, 0.53, lw, 0.05);
 		m_EdPsi = MkEdit(lw, 0.53, 0.12, 0.05);
 		MkLabel(true, "Урон пуль ботов, % от настоящего", 0.0, 0.60, lw, 0.05);
 		m_EdBullet = MkEdit(lw, 0.60, 0.12, 0.05);
@@ -468,7 +491,7 @@ class MenuBots extends AdminHudSubMenu
 		m_BtnSaveCommon = MkButton(true, "Сохранить", 0.0, 0.81, 0.52, 0.06);
 		MultilineTextWidget hint = MkText(0.0, 0.88, 1.0, 0.11);
 		if (hint)
-			hint.SetText("Заражённых боты бьют всегда, других существ — если в имени класса есть одно из слов (Wolf, Bear, Bloodsucker...). Пси-поле (мод Psi Zone) ранит военных, Монолит к нему невосприимчив. Права VPP: окно — MenuBots, команды — Bots:Admin. Файл: profiles/Bots/bots.json.");
+			hint.SetText("Заражённых боты бьют всегда, других существ — если в имени класса есть одно из слов (Wolf, Bear, Bloodsucker...). Пси-поле (мод Psi Zone) ранит фракции, у которых «Пси действует: да».  Права VPP: окно — MenuBots, команды — Bots:Admin. Файл: profiles/Bots/bots.json.");
 	}
 
 	// ---------------------------------------------------------------- data
@@ -496,14 +519,11 @@ class MenuBots extends AdminHudSubMenu
 		int sel = -1;
 		foreach (BotsCamp c : Cfg().Camps)
 		{
-			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers + "/" + c.Heavies + "/" + c.Dogs;
+			string row = "#" + c.Id + "  " + c.Name + "  ·  " + Cfg().FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers + "/" + c.Heavies + "/" + c.Dogs;
 			if (!c.Enabled)
 				row += "  ·  выкл";
 			int r = m_CampList.AddItem(row, null, 0);
-			if (c.Faction == BotsFactionId.MONOLITH)
-				m_CampList.SetItemColor(r, 0, ARGB(255, 120, 190, 255));
-			else
-				m_CampList.SetItemColor(r, 0, ARGB(255, 150, 210, 120));
+			m_CampList.SetItemColor(r, 0, FactionColor(c.Faction));
 			if (!c.Enabled)
 				m_CampList.SetItemColor(r, 0, ARGB(255, 140, 140, 150));
 			m_CampRowIds.Insert(c.Id);
@@ -513,6 +533,27 @@ class MenuBots extends AdminHudSubMenu
 		if (sel >= 0)
 			m_CampList.SelectRow(sel);
 		m_LastCampRow = m_CampList.GetSelectedRow();
+	}
+
+	protected int FactionColor(int id)
+	{
+		int k = id % 5;
+		if (k == 1)
+			return ARGB(255, 120, 190, 255);
+		if (k == 2)
+			return ARGB(255, 240, 200, 110);
+		if (k == 3)
+			return ARGB(255, 230, 130, 130);
+		if (k == 4)
+			return ARGB(255, 200, 150, 240);
+		return ARGB(255, 150, 210, 120);
+	}
+
+	protected string FacName(int id)
+	{
+		if (!Cfg())
+			return "?";
+		return Cfg().FactionName(id);
 	}
 
 	protected void FillCampFields(BotsCamp camp)
@@ -549,7 +590,7 @@ class MenuBots extends AdminHudSubMenu
 
 	protected void UpdateCampButtons()
 	{
-		SetText(m_BtnFaction, BotsDefaults.FactionName(m_EdFaction) + "  >");
+		SetText(m_BtnFaction, FacName(m_EdFaction) + "  >");
 		if (m_EdEnabled)
 			SetText(m_BtnEnabled, "Лагерь: включён");
 		else
@@ -599,6 +640,11 @@ class MenuBots extends AdminHudSubMenu
 		if (!Cfg())
 			return;
 		BotsFaction f = Cfg().Faction(m_GearFaction);
+		if (!f && Cfg().Factions.Count() > 0)
+		{
+			f = Cfg().Factions[0];
+			m_GearFaction = f.Id;
+		}
 		if (!f)
 			return;
 		string json;
@@ -615,6 +661,10 @@ class MenuBots extends AdminHudSubMenu
 		if (!m_FacDraft || !m_EdWeapon)
 			return;
 		m_FacDraft.Bodies = Val(m_EdBodies);
+		if (m_EdFacName)
+			m_FacDraft.Name = Val(m_EdFacName);
+		if (m_EdFriends)
+			m_FacDraft.FriendGroups = Val(m_EdFriends);
 		BotsRole r = m_FacDraft.Role(m_GearRole);
 		if (!r)
 			return;
@@ -630,8 +680,10 @@ class MenuBots extends AdminHudSubMenu
 	{
 		if (!m_BtnGearFaction)
 			return;
-		string facName = BotsDefaults.FactionName(m_GearFaction);
-		SetText(m_BtnGearFaction, "Фракция: " + facName + "  >");
+		SetText(m_BtnGearFaction, "Фракция: " + FacName(m_GearFaction) + "  >");
+		m_DelFacArm = -1;
+		SetText(m_BtnDelFaction, "Удалить");
+		UpdateFactionButtons();
 		SetText(m_BtnRole0, RoleTitle(0));
 		SetText(m_BtnRole1, RoleTitle(1));
 		SetText(m_BtnRole2, RoleTitle(2));
@@ -645,6 +697,8 @@ class MenuBots extends AdminHudSubMenu
 			return;
 		}
 		Put(m_EdBodies, m_FacDraft.Bodies);
+		Put(m_EdFacName, m_FacDraft.Name);
+		Put(m_EdFriends, m_FacDraft.FriendGroups);
 		BotsRole r = m_FacDraft.Role(m_GearRole);
 		if (!r)
 			return;
@@ -654,6 +708,25 @@ class MenuBots extends AdminHudSubMenu
 		Put(m_EdGear, r.Gear);
 		Put(m_EdRange, Num(r.Range));
 		Put(m_EdAccuracy, Math.Round(r.Accuracy * 100).ToString());
+	}
+
+	protected void UpdateFactionButtons()
+	{
+		bool mob = false;
+		bool psi = false;
+		if (m_FacDraft)
+		{
+			mob = m_FacDraft.MobSafe;
+			psi = m_FacDraft.PsiImmune;
+		}
+		if (mob)
+			SetText(m_BtnMobSafe, "Мобы не трогают: да");
+		else
+			SetText(m_BtnMobSafe, "Мобы не трогают: нет");
+		if (psi)
+			SetText(m_BtnPsiImmune, "Пси действует: нет");
+		else
+			SetText(m_BtnPsiImmune, "Пси действует: да");
 	}
 
 	protected string RoleTitle(int role)
@@ -691,9 +764,9 @@ class MenuBots extends AdminHudSubMenu
 	protected void UpdateFightButton()
 	{
 		if (m_EdFight)
-			SetText(m_BtnFight, "Военные и Монолит стреляют друг в друга: да");
+			SetText(m_BtnFight, "Разные фракции стреляют друг в друга: да");
 		else
-			SetText(m_BtnFight, "Военные и Монолит стреляют друг в друга: нет");
+			SetText(m_BtnFight, "Разные фракции стреляют друг в друга: нет");
 	}
 
 	protected void OnMsg(string text)
@@ -790,6 +863,18 @@ class MenuBots extends AdminHudSubMenu
 			if (BotsClient.s_SelectCamp > 0)
 				m_CampSel = BotsClient.s_SelectCamp;
 			m_FacDraft = null;
+			if (m_PickNewFaction && Cfg())
+			{
+				// the faction just made: open it
+				m_PickNewFaction = false;
+				int newest = m_GearFaction;
+				foreach (BotsFaction nf : Cfg().Factions)
+				{
+					if (nf.Id > newest)
+						newest = nf.Id;
+				}
+				m_GearFaction = newest;
+			}
 			if (m_Built == TAB_CAMPS)
 			{
 				FillCampList();
@@ -844,7 +929,8 @@ class MenuBots extends AdminHudSubMenu
 		}
 		if (w == m_BtnFaction)
 		{
-			m_EdFaction = (m_EdFaction + 1) % BotsFactionId.COUNT;
+			if (Cfg())
+				m_EdFaction = Cfg().NextFaction(m_EdFaction);
 			UpdateCampButtons();
 			return true;
 		}
@@ -903,9 +989,42 @@ class MenuBots extends AdminHudSubMenu
 		if (w == m_BtnGearFaction)
 		{
 			StoreRole();
-			m_GearFaction = (m_GearFaction + 1) % BotsFactionId.COUNT;
+			if (Cfg())
+				m_GearFaction = Cfg().NextFaction(m_GearFaction);
 			MakeDraft();
 			FillGear();
+			return true;
+		}
+		if (w == m_BtnNewFaction)
+		{
+			StoreRole();
+			m_PickNewFaction = true;
+			BotsClient.Send(BotsMsg.NEW_FACTION, "", m_GearFaction);
+			OnMsg("Создаю фракцию...");
+			return true;
+		}
+		if (w == m_BtnDelFaction)
+		{
+			if (m_DelFacArm != m_GearFaction)
+			{
+				m_DelFacArm = m_GearFaction;
+				SetText(m_BtnDelFaction, "Точно удалить?");
+				return true;
+			}
+			m_DelFacArm = -1;
+			SetText(m_BtnDelFaction, "Удалить");
+			BotsClient.Send(BotsMsg.DELETE_FACTION, "", m_GearFaction);
+			return true;
+		}
+		if (w == m_BtnMobSafe || w == m_BtnPsiImmune)
+		{
+			if (!m_FacDraft)
+				return true;
+			if (w == m_BtnMobSafe)
+				m_FacDraft.MobSafe = !m_FacDraft.MobSafe;
+			else
+				m_FacDraft.PsiImmune = !m_FacDraft.PsiImmune;
+			UpdateFactionButtons();
 			return true;
 		}
 		if (w == m_BtnRole0) { PickRole(0); return true; }

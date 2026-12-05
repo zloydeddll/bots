@@ -72,6 +72,45 @@ class BotsServer
 		return m_Cfg.Global;
 	}
 
+	BotsFaction FactionData(int id)
+	{
+		return m_Cfg.Faction(id);
+	}
+
+	// the KPK groups a faction spares (lower case, id or name), read once after every save
+	protected ref map<int, ref array<string>> m_FriendGroups;
+
+	bool IsFriendGroup(int faction, string groupId, string groupName)
+	{
+		if (!m_FriendGroups)
+		{
+			m_FriendGroups = new map<int, ref array<string>>();
+			foreach (BotsFaction fac : m_Cfg.Factions)
+			{
+				array<string> words = new array<string>();
+				array<string> typed = BotsUtil.List(fac.FriendGroups);
+				foreach (string w : typed)
+				{
+					string lw = w;
+					lw.ToLower();
+					lw = lw.Trim();
+					if (lw != "")
+						words.Insert(lw);
+				}
+				m_FriendGroups.Set(fac.Id, words);
+			}
+		}
+		array<string> list;
+		if (!m_FriendGroups.Find(faction, list) || !list)
+			return false;
+		string gid = groupId;
+		gid.ToLower();
+		string gname = groupName;
+		gname.ToLower();
+		gname = gname.Trim();
+		return list.Find(gid) >= 0 || (gname != "" && list.Find(gname) >= 0);
+	}
+
 	array<PlayerBase> AliveBots()
 	{
 		return m_Alive;
@@ -126,6 +165,7 @@ class BotsServer
 
 	protected void Save()
 	{
+		m_FriendGroups = null;
 		string err;
 		if (!JsonFileLoader<BotsConfig>.SaveFile(FILE, m_Cfg, err))
 			Print("[Bots] !!! cannot save bots.json: " + err);
@@ -311,7 +351,7 @@ class BotsServer
 	protected AnimalBase SpawnDog(BotsCamp camp)
 	{
 		array<string> kinds = new array<string>();
-		if (camp.Faction == BotsFactionId.MILITARY)
+		if (camp.Faction % 2 == 0)
 		{
 			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Vest");
 			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Brown");
@@ -553,6 +593,22 @@ class BotsServer
 			SaveFaction(p, fac);
 			return;
 		}
+		if (op == BotsMsg.NEW_FACTION)
+		{
+			int copyId;
+			if (!ctx.Read(copyId))
+				return;
+			NewFaction(p, copyId);
+			return;
+		}
+		if (op == BotsMsg.DELETE_FACTION)
+		{
+			int delFac;
+			if (!ctx.Read(delFac))
+				return;
+			DeleteFaction(p, delFac);
+			return;
+		}
 		if (op == BotsMsg.SAVE_GLOBAL)
 		{
 			string gJson;
@@ -605,7 +661,8 @@ class BotsServer
 
 	protected void SaveCamp(PlayerBase p, BotsCamp camp, bool here)
 	{
-		camp.Faction = BotsUtil.ClampInt(camp.Faction, 0, BotsFactionId.COUNT - 1);
+		if (!m_Cfg.Faction(camp.Faction) && m_Cfg.Factions.Count() > 0)
+			camp.Faction = m_Cfg.Factions[0].Id;
 		camp.Radius = Math.Clamp(camp.Radius, 3, 300);
 		camp.Aggro = Math.Clamp(camp.Aggro, 5, 500);
 		camp.Riflemen = BotsUtil.ClampInt(camp.Riflemen, 0, 30);
@@ -615,7 +672,7 @@ class BotsServer
 		camp.Grenadiers = 0;
 		camp.RespawnMinutes = BotsUtil.ClampInt(camp.RespawnMinutes, 1, 1440);
 		if (camp.Name == "")
-			camp.Name = BotsDefaults.FactionName(camp.Faction);
+			camp.Name = m_Cfg.FactionName(camp.Faction);
 		BotsCamp old = null;
 		if (camp.Id > 0)
 			old = m_Cfg.Camp(camp.Id);
@@ -639,6 +696,59 @@ class BotsServer
 		Save();
 		Msg(p, "Лагерь «" + camp.Name + "» сохранён (#" + camp.Id + ")");
 		SendData(p, camp.Id);
+	}
+
+	// a new faction: the loadouts of another one to start with, no friends, the psi hurts it
+	protected void NewFaction(PlayerBase p, int copyId)
+	{
+		BotsFaction src = m_Cfg.Faction(copyId);
+		BotsFaction fac = new BotsFaction();
+		if (src)
+		{
+			string srcJson;
+			JsonSerializer cjs = new JsonSerializer();
+			cjs.WriteToString(src, false, srcJson);
+			string cerr;
+			cjs.ReadFromString(fac, srcJson, cerr);
+		}
+		else
+		{
+			fac = BotsDefaults.MakeFaction(BotsFactionId.MILITARY);
+		}
+		fac.Id = m_Cfg.NextFactionId;
+		m_Cfg.NextFactionId++;
+		fac.Name = "Новая фракция " + fac.Id;
+		fac.FriendGroups = "";
+		fac.PsiImmune = false;
+		fac.MobSafe = false;
+		m_Cfg.Factions.Insert(fac);
+		Save();
+		Msg(p, "Фракция «" + fac.Name + "» создана: впишите название и настройки, сохраните");
+		SendData(p);
+	}
+
+	protected void DeleteFaction(PlayerBase p, int id)
+	{
+		BotsFaction fac = m_Cfg.Faction(id);
+		if (!fac)
+			return;
+		if (m_Cfg.Factions.Count() <= 1)
+		{
+			Msg(p, "Последнюю фракцию удалить нельзя");
+			return;
+		}
+		foreach (BotsCamp camp : m_Cfg.Camps)
+		{
+			if (camp.Faction == id)
+			{
+				Msg(p, "Фракцию «" + fac.Name + "» занимает лагерь «" + camp.Name + "»: сначала смените ему фракцию");
+				return;
+			}
+		}
+		m_Cfg.Factions.RemoveItem(fac);
+		Save();
+		Msg(p, "Фракция «" + fac.Name + "» удалена");
+		SendData(p);
 	}
 
 	protected void SaveFaction(PlayerBase p, BotsFaction fac)
@@ -665,7 +775,7 @@ class BotsServer
 			if (camp.Faction == fac.Id)
 				ResetCamp(camp.Id);
 		}
-		Msg(p, "Снаряжение «" + fac.Name + "» сохранено, лагеря переодеты");
+		Msg(p, "Фракция «" + fac.Name + "» сохранена, её лагеря обновлены");
 		SendData(p);
 	}
 
