@@ -236,8 +236,12 @@ class BotBrain : Managed
 				// run where it was seen last, along the navmesh, each to his own side of it (no crowd);
 				// the last metres walking with the weapon up (snipers stay at the camp)
 				vector goal = ChaseGoal();
-				if (m_Path.Count() == 0 || m_ReplanIn <= 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 3)
+				// a new path only when the goal moved, or a clearly shorter one: otherwise, with the enemy
+				// behind a long fence, the way flips from one end of it to the other and back (pacing)
+				if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 5)
 					PlanPath(goal);
+				else if (m_ReplanIn <= 0)
+					ReplanIfBetter(goal);
 				walking = true;
 				speed = 1;              // closing in step by step, the gun up
 				raise = true;
@@ -272,6 +276,8 @@ class BotBrain : Managed
 				speed = 2;       // back to the camp after a fight
 		}
 
+		if (walking)
+			OpenNearDoors(dt);
 		if (walking)
 		{
 			if (m_NeedReplan && m_AvoidFor <= 0 && m_Path.Count() > 0)
@@ -1564,9 +1570,83 @@ class BotBrain : Managed
 		if (!s_PathReported)
 		{
 			s_PathReported = true;
-			Print("[Bots] no navmesh path from " + from + " to " + to + ": the bots walk straight there (and round what is in the way)");
+			Print("[Bots] no navmesh path from " + from + " to " + to + ": straight only if nothing is in the way");
 		}
-		m_Path.Insert(to);
+		// no way there: straight only over open ground; behind a fence / wall it stands and watches
+		if (!Blocks(m_Bot.GetPosition() + Vector(0, 1.0, 0), to + Vector(0, 1.0, 0)))
+			m_Path.Insert(to);
+	}
+
+	protected float PathLength(vector from, array<vector> path, int startIdx)
+	{
+		float len = 0;
+		vector prev = from;
+		for (int i = startIdx; i < path.Count(); i++)
+		{
+			len += vector.Distance(prev, path[i]);
+			prev = path[i];
+		}
+		return len;
+	}
+
+	protected void ReplanIfBetter(vector goal)
+	{
+		m_ReplanIn = 3;
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		if (!world)
+			return;
+		vector from = m_Bot.GetPosition();
+		vector onMeshFrom;
+		if (world.SampleNavmeshPosition(from, 3, s_Filter, onMeshFrom))
+			from = onMeshFrom;
+		vector to = goal;
+		vector onMeshTo;
+		if (world.SampleNavmeshPosition(goal, 6, s_Filter, onMeshTo))
+			to = onMeshTo;
+		array<vector> found = new array<vector>();
+		if (!world.FindPath(from, to, s_Filter, found) || found.Count() < 2)
+			return;
+		float newLen = PathLength(from, found, 1);
+		float oldLen = PathLength(m_Bot.GetPosition(), m_Path, m_PathIdx);
+		if (newLen > oldLen * 0.8)
+			return;                          // the old way is about as good: keep going
+		m_Path.Clear();
+		foreach (vector p : found)
+			m_Path.Insert(p);
+		m_PathIdx = 1;
+		m_PathGoal = goal;
+	}
+
+	// doors near the bot open (it walks through, or the enemy hides behind one); checked twice a second
+	float m_DoorsIn;
+
+	protected void OpenNearDoors(float dt)
+	{
+		m_DoorsIn -= dt;
+		if (m_DoorsIn > 0)
+			return;
+		m_DoorsIn = 0.5;
+		vector pos = m_Bot.GetPosition();
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(pos, 6, objs, null);
+		foreach (Object o : objs)
+		{
+			Building house = Building.Cast(o);
+			if (!house)
+				continue;
+			int count = house.GetDoorCount();
+			for (int d = 0; d < count; d++)
+			{
+				vector doorPos = house.GetDoorSoundPos(d);
+				if (BotsUtil.Dist2D(doorPos, pos) > 1.8 || Math.AbsFloat(doorPos[1] - pos[1]) > 2.2)
+					continue;
+				if (house.IsDoorOpen(d) || house.IsDoorOpening(d) || house.IsDoorLocked(d))
+					continue;
+				house.OpenDoor(d);
+				m_DoorWait = 0.8;
+				return;
+			}
+		}
 	}
 
 	// something solid at knee or chest height right ahead
@@ -1955,17 +2035,23 @@ class BotBrain : Managed
 		if (m_ThrowStage == 1)
 		{
 			// the rifle went to the back: the grenade to the hand, the pin out
+			if (m_ThrowFor > 2.5)
+			{
+				// the rifle would not go to the back (or the hands stay busy): thrown without the animation
+				ThrowLog("the hands stay busy (" + DescribeHands(inHands) + ", cmd " + m_Bot.GetCurrentCommandID() + "): thrown without the animation");
+				ThrowFlash(m_ThrowAt);
+				EndThrow();
+				return;
+			}
 			if (m_ThrowFor < 0.4 || m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
 				return;
 			if (inHands)
-			{
-				if (m_ThrowFor > 3)
-					EndThrow();
 				return;
-			}
 			m_ThrowNade = Grenade_Base.Cast(m_Bot.GetHumanInventory().CreateInHands("FlashGrenade"));
 			if (!m_ThrowNade)
 			{
+				ThrowLog("no flashbang in the hand: thrown without the animation");
+				ThrowFlash(m_ThrowAt);
 				EndThrow();
 				return;
 			}
@@ -2008,6 +2094,12 @@ class BotBrain : Managed
 				GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(Launch, 30, false, m_ThrowNade, start, m_ThrowAt);
 				Print("[Bots] camp " + m_CampId + ": a flashbang thrown " + Math.Round(vector.Distance(start, m_ThrowAt)) + " m");
 			}
+			else
+			{
+				ThrowLog("the flashbang left the hands by itself (" + DescribeHands(inHands) + "): thrown without the animation");
+				if (!m_ThrowNade || m_ThrowNade.GetHierarchyRoot() == m_Bot)
+					ThrowFlash(m_ThrowAt);
+			}
 			m_ThrowStage = 4;
 			m_ThrowFor = 0;
 			return;
@@ -2021,6 +2113,23 @@ class BotBrain : Managed
 				hcw.SetThrowingMode(false);
 			EndThrow();
 		}
+	}
+
+	static int s_ThrowLogs;
+
+	protected void ThrowLog(string text)
+	{
+		if (s_ThrowLogs >= 10)
+			return;
+		s_ThrowLogs++;
+		Print("[Bots] camp " + m_CampId + ": flashbang: " + text);
+	}
+
+	protected string DescribeHands(EntityAI e)
+	{
+		if (!e)
+			return "empty hands";
+		return e.GetType();
 	}
 
 	protected void EndThrow()

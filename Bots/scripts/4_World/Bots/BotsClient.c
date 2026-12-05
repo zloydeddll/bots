@@ -11,10 +11,26 @@ class BotsClient
 	// a bot fired (it shoots on the server by its own bullet ray): the shot of its weapon and the muzzle flash
 	static int s_ShotReports;
 
+	// shots heard lately (ms): with many bots firing at once the long echo tails of every shot pile up into
+	// a hum, so then only the shot itself is played (and at most a few shots at the same moment)
+	static ref array<int> s_RecentShots;
+
 	static void PlayShot(PlayerBase bot, string ammo)
 	{
 		if (!bot)
 			return;
+		if (!s_RecentShots)
+			s_RecentShots = new array<int>();
+		int now = GetGame().GetTime();
+		for (int r = s_RecentShots.Count() - 1; r >= 0; r--)
+		{
+			if (now - s_RecentShots[r] > 600)
+				s_RecentShots.Remove(r);
+		}
+		int busy = s_RecentShots.Count();
+		s_RecentShots.Insert(now);
+		bool skipSound = busy >= 10;           // a dozen shots in 0.6 s: the rest is not heard anyway
+		bool noTails = busy >= 2;
 		Weapon_Base wpn = Weapon_Base.Cast(bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn)
 		{
@@ -30,6 +46,12 @@ class BotsClient
 		int played = 0;
 		foreach (string soundSet : sets)
 		{
+			if (skipSound)
+				break;
+			string lowSet = soundSet;
+			lowSet.ToLower();
+			if (noTails && lowSet.Contains("tail"))
+				continue;
 			SoundParams soundParams = new SoundParams(soundSet);
 			if (!soundParams.IsValid())
 				continue;
