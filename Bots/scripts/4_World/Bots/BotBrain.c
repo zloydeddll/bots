@@ -625,8 +625,36 @@ class BotBrain : Managed
 
 	// the KPK mod (if it is on the server): military bots spare the members of the military group (ОКСОП)
 	// and the scientists, Monolith bots the members of Monolith (the group ids from the KPK settings)
+	static ref map<string, int> s_Traitors;      // faction:steamId -> until (ms of game time)
+	static const int TRAITOR_MS = 600000;        // 10 minutes
+
+	static void MarkTraitor(PlayerBase pb, int faction)
+	{
+		if (!pb || !pb.GetIdentity())
+			return;
+		if (!s_Traitors)
+			s_Traitors = new map<string, int>();
+		string key = faction.ToString() + ":" + pb.GetIdentity().GetPlainId();
+		int until;
+		if (!s_Traitors.Find(key, until) || until < GetGame().GetTime())
+			Print("[Bots] " + pb.GetIdentity().GetName() + " shot at his own (faction " + faction + "): an enemy for 10 minutes");
+		s_Traitors.Set(key, GetGame().GetTime() + TRAITOR_MS);
+	}
+
+	static bool IsTraitor(PlayerBase pb, int faction)
+	{
+		if (!s_Traitors || !pb || !pb.GetIdentity())
+			return false;
+		int until;
+		if (!s_Traitors.Find(faction.ToString() + ":" + pb.GetIdentity().GetPlainId(), until))
+			return false;
+		return until > GetGame().GetTime();
+	}
+
 	static bool KpkFriendOf(PlayerBase pb, int faction)
 	{
+		if (IsTraitor(pb, faction))
+			return false;                 // shot at the bots: no friend for now
 #ifdef KPK
 		KPK_Server kpk = KPK_Server.Get();
 		if (!kpk || !kpk.m_Settings || !pb || !pb.GetIdentity())
@@ -694,6 +722,10 @@ class BotBrain : Managed
 			shooter = source.GetHierarchyRoot();
 		if (!shooter || shooter == m_Bot)
 			return;
+		// one of the own KPK group shot at us: for a while he is an enemy too
+		PlayerBase friendShooter = PlayerBase.Cast(shooter);
+		if (friendShooter && !friendShooter.Bots_GetBrain() && KpkFriend(friendShooter))
+			MarkTraitor(friendShooter, m_Faction);
 		if (!IsValidTarget(shooter))
 			return;
 		TakeFire();

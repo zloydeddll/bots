@@ -357,7 +357,7 @@ class BotDog : Managed
 		if (!other && !pb.GetIdentity())
 			return;
 		if (!other && BotBrain.KpkFriendOf(pb, m_Faction))
-			return;                  // one of the own group in the KPK
+			BotBrain.MarkTraitor(pb, m_Faction);   // one of the own group hurt the dog: an enemy for a while
 		m_OwnTarget = pb;
 		if (m_Handler && m_Handler.Bots_GetBrain())
 			m_Handler.Bots_GetBrain().SetTarget(pb);
