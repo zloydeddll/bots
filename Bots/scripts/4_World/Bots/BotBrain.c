@@ -119,7 +119,9 @@ class BotBrain : Managed
 		{
 			m_Range = Math.Max(20, cfg.Range);
 			m_Accuracy = Math.Clamp(cfg.Accuracy, 0, 1);
-			m_Ammo = BotsUtil.Pick(cfg.Ammo);
+			string ammoList = cfg.Ammo;
+			ammoList.Replace(",", "|");
+			m_Ammo = BotsUtil.Pick(ammoList);
 			m_Toughness = Math.Max(1, cfg.Health / 100);
 		}
 		m_State = BotBrainState.PATROL;

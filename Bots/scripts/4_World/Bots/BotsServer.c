@@ -442,7 +442,12 @@ class BotsServer
 			if (!bot.GetInventory().CreateInInventory(cls))
 				Print("[Bots] camp «" + camp.Name + "», " + cfg.Name + ": could not put on " + cls);
 		}
-		string weaponCls = BotsUtil.Pick(cfg.Weapon);
+		// several weapons (comma or |): each bot gets one of them
+		string weaponList = cfg.Weapon;
+		weaponList.Replace(",", "|");
+		weaponList.Replace("\n", "|");
+		bool oneWeapon = !weaponList.Contains("|");
+		string weaponCls = BotsUtil.Pick(weaponList);
 		if (weaponCls == "")
 			return;
 		EntityAI inHands = bot.GetHumanInventory().CreateInHands(weaponCls);
@@ -458,10 +463,49 @@ class BotsServer
 			string attCls = BotsUtil.Pick(att);
 			if (attCls == "")
 				continue;
-			if (!wpn.GetInventory().CreateAttachment(attCls))
+			// with several weapons the attachments of the other ones simply do not go on (no log line)
+			if (!wpn.GetInventory().CreateAttachment(attCls) && oneWeapon)
 				Print("[Bots] camp «" + camp.Name + "», " + cfg.Name + ": " + attCls + " does not fit " + weaponCls);
 		}
-		FillWeapon(wpn, BotsUtil.Pick(cfg.Ammo));
+		FillWeapon(wpn, FitAmmo(wpn, cfg.Ammo));
+	}
+
+	// of the magazines / rounds written (comma or |), one that fits this weapon ("" = any that fits)
+	static string FitAmmo(Weapon_Base wpn, string ammoField)
+	{
+		string norm = ammoField;
+		norm.Replace(",", "|");
+		norm.Replace("\n", "|");
+		array<string> opts = new array<string>();
+		norm.Split("|", opts);
+		array<string> known = new array<string>();
+		GetGame().ConfigGetTextArray("CfgWeapons " + wpn.GetType() + " magazines", known);
+		array<string> rounds = new array<string>();
+		GetGame().ConfigGetTextArray("CfgWeapons " + wpn.GetType() + " chamberableFrom", rounds);
+		foreach (string rnd : rounds)
+			known.Insert(rnd);
+		array<string> fits = new array<string>();
+		foreach (string opt : opts)
+		{
+			string want = opt.Trim();
+			if (want == "")
+				continue;
+			string wantLow = want;
+			wantLow.ToLower();
+			foreach (string k : known)
+			{
+				string kLow = k;
+				kLow.ToLower();
+				if (kLow == wantLow)
+				{
+					fits.Insert(want);
+					break;
+				}
+			}
+		}
+		if (fits.Count() == 0)
+			return "";
+		return fits.GetRandomElement();
 	}
 
 	// a full magazine (or the inner magazine / the chamber) and a round in the chamber
