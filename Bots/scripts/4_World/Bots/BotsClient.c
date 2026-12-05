@@ -68,6 +68,85 @@ class BotsClient
 		ItemBase.PlayFireParticles(wpn, mi, ammo, wpn, suppressor, "CfgWeapons");
 	}
 
+	// where a bot's bullet landed: the dust / splinters of the game's hit effect and a hit sound (a bot's
+	// bullet is a ray on the server, so the game itself shows nothing there)
+	static ref map<string, string> s_ImpactSounds;
+	static ref array<string> s_ImpactSets;
+
+	static void PlayImpact(string ammo, vector at, vector normal, vector dir, string surface)
+	{
+		if (vector.DistanceSq(at, GetGame().GetCurrentCameraPosition()) > 300 * 300)
+			return;
+		ImpactMaterials.EvaluateImpactEffect(null, 0, surface, at, ImpactTypes.STOP, normal, vector.Zero, dir * 700, vector.Zero, false, ammo, false);
+		string snd = ImpactSound(surface);
+		if (snd == "")
+			return;
+		EffectSound sound = SEffectManager.PlaySound(snd, at);
+		if (sound)
+			sound.SetSoundAutodestroy(true);
+	}
+
+	// the hit sound sets are looked up in the game's config once (their names differ between versions)
+	protected static string ImpactSound(string surface)
+	{
+		if (!s_ImpactSounds)
+		{
+			s_ImpactSounds = new map<string, string>();
+			s_ImpactSets = new array<string>();
+			int count = GetGame().ConfigGetChildrenCount("CfgSoundSets");
+			for (int i = 0; i < count; i++)
+			{
+				string setName;
+				GetGame().ConfigGetChildName("CfgSoundSets", i, setName);
+				string low = setName;
+				low.ToLower();
+				if (!low.Contains("impact") && !low.Contains("bullethit") && !low.Contains("hit_") && !low.Contains("ricochet"))
+					continue;
+				if (low.Contains("melee") || low.Contains("zmb") || low.Contains("zombie") || low.Contains("animal") || low.Contains("fist") || low.Contains("body") || low.Contains("meat") || low.Contains("player") || low.Contains("char") || low.Contains("vehicle") || low.Contains("car_") || low.Contains("drop") || low.Contains("rain") || low.Contains("arrow") || low.Contains("bolt"))
+					continue;
+				s_ImpactSets.Insert(setName);
+			}
+			string listed = "";
+			for (int l = 0; l < s_ImpactSets.Count() && l < 25; l++)
+				listed = listed + s_ImpactSets[l] + " ";
+			Print("[Bots] hit sounds in the config: " + s_ImpactSets.Count() + ": " + listed);
+		}
+		if (s_ImpactSounds.Contains(surface))
+			return s_ImpactSounds.Get(surface);
+		string key = surface;
+		key.Replace("Hit_", "");
+		key.ToLower();
+		array<string> keys = new array<string>();
+		keys.Insert(key);
+		if (key == "mud_brick")
+			keys.Insert("brick");
+		if (key == "grass" || key == "sand" || key == "gravel" || key == "snow")
+			keys.Insert("dirt");
+		if (key == "foliage")
+			keys.Insert("grass");
+		keys.Insert("concrete");
+		string found = "";
+		foreach (string k : keys)
+		{
+			// a bullet one first, then any
+			foreach (string cand : s_ImpactSets)
+			{
+				string lowCand = cand;
+				lowCand.ToLower();
+				if (lowCand.Contains(k) && (lowCand.Contains("bullet") || lowCand.Contains("impact")))
+				{
+					found = cand;
+					break;
+				}
+			}
+			if (found != "")
+				break;
+		}
+		s_ImpactSounds.Set(surface, found);
+		Print("[Bots] hit sound for " + surface + ": " + found);
+		return found;
+	}
+
 	// the sound sets of a shot: the current fire mode first, then every mode, then the weapon itself
 	protected static string ShotSounds(Weapon_Base wpn, int mi, bool silenced, array<string> sets)
 	{

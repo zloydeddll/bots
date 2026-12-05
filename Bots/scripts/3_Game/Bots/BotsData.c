@@ -121,7 +121,7 @@ class BotsGlobal
 
 class BotsConfig
 {
-	int Version = 4;
+	int Version = 5;
 	int NextCampId = 1;
 	ref BotsGlobal Global = new BotsGlobal();
 	ref array<ref BotsFaction> Factions = new array<ref BotsFaction>();
@@ -183,7 +183,16 @@ class BotsConfig
 		// a file from before the flashbangs: the setting was read as 0 (= never)
 		if (Version < 3 && Global.FlashSeconds <= 0)
 			Global.FlashSeconds = 40;
-		Version = 4;
+		// version 5: the heavy has three times the health (was twice)
+		if (Version < 5)
+		{
+			foreach (BotsFaction hf : Factions)
+			{
+				if (hf && hf.Roles && hf.Roles.Count() > BotsRoleId.HEAVY && hf.Roles[BotsRoleId.HEAVY].Health == 200)
+					hf.Roles[BotsRoleId.HEAVY].Health = 300;
+			}
+		}
+		Version = 5;
 		foreach (BotsCamp c : Camps)
 		{
 			if (addDogs)
@@ -240,7 +249,7 @@ class BotsDefaults
 	static BotsRole MakeHeavy(string gear)
 	{
 		BotsRole r = new BotsRole("Тяжёлый", "Saiga", "Saiga_Bttstck", "Mag_Saiga_8Rnd", gear, 45, 0.55);
-		r.Health = 200;
+		r.Health = 300;   // three times a normal fighter
 		return r;
 	}
 };

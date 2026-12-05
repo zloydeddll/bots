@@ -183,6 +183,7 @@ class BotBrain : Managed
 		bool crouch = false;
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
+			m_Suppressing = false;
 			Tactics(dt, pos);
 			UpdateEntry(dt, pos);
 			vector aimAt = AimPoint(m_Target);
@@ -231,6 +232,21 @@ class BotBrain : Managed
 				vector toLast = m_LastSeenPos - pos;
 				wantYaw = toLast.VectorToAngles()[0];
 				turn = true;
+			}
+			else if (WantsSuppress(dt, pos))
+			{
+				// the heavy: keeps firing at the place the enemy vanished, a couple of seconds, then a few
+				// steps on, and again
+				raise = true;
+				vector supAt = m_LastSeenPos + Vector(0, 1.1, 0) + m_Offset;
+				vector supEye = EyePos();
+				vector toSup = supAt - supEye;
+				wantYaw = toSup.VectorToAngles()[0];
+				turn = true;
+				float supFlat = Math.Sqrt(toSup[0] * toSup[0] + toSup[2] * toSup[2]);
+				wantPitch = Math.Atan2(toSup[1], supFlat) * Math.RAD2DEG;
+				pitch = true;
+				m_Path.Clear();
 			}
 			else if (m_ChaseHold > 0 && !m_Sees)
 			{
@@ -385,7 +401,7 @@ class BotBrain : Managed
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
 		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, 0);
 
-		if (raise && m_Sees && m_State == BotBrainState.COMBAT)
+		if (raise && (m_Sees || m_Suppressing) && m_State == BotBrainState.COMBAT)
 		{
 			m_AimingFor += dt;
 			Shoot(dt);
@@ -2893,7 +2909,7 @@ class BotBrain : Managed
 		// only with the weapon up and the body turned to the target (no shots over the shoulder / with the back)
 		if (!m_Bot.IsRaised())
 			return;
-		vector toFoe = AimPoint(m_Target) - m_Bot.GetPosition();
+		vector toFoe = ShotPoint() - m_Bot.GetPosition();
 		if (Math.AbsFloat(BotsUtil.AngleDiff(toFoe.VectorToAngles()[0], m_Bot.GetOrientation()[0])) > 15)
 			return;
 		bool aimed = Math.AbsFloat(m_AimErrYaw) < 6;
@@ -2909,7 +2925,15 @@ class BotBrain : Managed
 			m_ReloadIn = Math.RandomFloat(2.5, 4);
 			return;
 		}
-		if (!CanSee(m_Target))
+		if (m_Suppressing && !m_Sees)
+		{
+			if (!m_SuppressClear)
+			{
+				m_FireIn = 0.3;
+				return;
+			}
+		}
+		else if (!CanSee(m_Target))
 		{
 			m_Sees = false;          // a wall in the way now: no shot
 			m_FireIn = 0.3;
@@ -3005,7 +3029,7 @@ class BotBrain : Managed
 
 		// the bullet
 		vector from = EyePos();
-		vector aimAt = AimPoint(m_Target) + m_Offset;
+		vector aimAt = ShotPoint() + m_Offset;
 		vector dir = vector.Direction(from, aimAt).Normalized();
 		from = from + dir * 0.05;
 		vector to = from + dir * (m_Range + 30);
@@ -3013,6 +3037,10 @@ class BotBrain : Managed
 		vector contactDir;
 		int component;
 		EntityAI victim = null;
+		bool impact = false;          // where the bullet lands (a wall, the ground): dust and the hit sound
+		vector impactAt;
+		vector impactNormal;
+		Object impactObj = null;
 		// a window: the bot sees the enemy through it (the view goes through glass), so the bullet
 		// goes through the house's glass too (a wall would also block the view)
 		for (int pass = 0; pass < 4; pass++)
@@ -3035,7 +3063,12 @@ class BotBrain : Managed
 			if (!first)
 			{
 				if (hits.Count() == 0)
-					break;                                 // the ground
+				{
+					impact = true;                         // the ground
+					impactAt = contact;
+					impactNormal = contactDir;
+					break;
+				}
 				from = contact + dir * 0.1;                // only own gear: on past it
 				continue;
 			}
@@ -3049,6 +3082,13 @@ class BotBrain : Managed
 			EntityAI firstEnt = EntityAI.Cast(first);
 			if (firstEnt)
 				victim = firstEnt.GetHierarchyRoot();
+			if (!first.IsMan() && !DayZCreature.Cast(first))
+			{
+				impact = true;
+				impactAt = contact;
+				impactNormal = contactDir;
+				impactObj = first;
+			}
 			break;                                         // the first thing on the way stops the bullet
 		}
 		if (victim && victim.IsAlive() && IsFriend(victim))
@@ -3057,6 +3097,16 @@ class BotBrain : Managed
 		// the sound and the flash for the players
 		ScriptRPC rpc = new ScriptRPC();
 		rpc.Write(ammo);
+		rpc.Write(impact);
+		if (impact)
+		{
+			if (impactNormal.Length() < 0.1)
+				impactNormal = -dir;
+			rpc.Write(impactAt);
+			rpc.Write(impactNormal.Normalized());
+			rpc.Write(dir);
+			rpc.Write(ImpactSurface(impactObj, impactAt));
+		}
 		rpc.Send(m_Bot, BOTS_SHOT_RPC, false, null);
 
 		if (!victim || !victim.IsAlive() || victim == m_Bot)
@@ -3082,6 +3132,89 @@ class BotBrain : Managed
 		for (int pl = 0; pl < pellets; pl++)
 			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
 		return true;
+	}
+
+	// the heavy's suppressing fire: where the enemy vanished, while the way there is free of walls and bushes
+	bool m_Suppressing;
+	bool m_SuppressClear;
+	float m_SuppressCycle;
+	float m_SuppressCheckIn;
+
+	protected vector ShotPoint()
+	{
+		if (m_Suppressing && !m_Sees)
+			return m_LastSeenPos + Vector(0, 1.1, 0);
+		return AimPoint(m_Target);
+	}
+
+	protected bool WantsSuppress(float dt, vector pos)
+	{
+		m_Suppressing = false;
+		if (m_Role != BotsRoleId.HEAVY || m_Sees || m_SinceSeen > 9 || !m_Target)
+			return false;
+		float supDist = vector.Distance(pos, m_LastSeenPos);
+		if (supDist < 3 || supDist > m_Range)
+			return false;
+		if (HoldsFireAt(m_Target, m_Faction))
+			return false;
+		m_SuppressCycle += dt;
+		if (m_SuppressCycle > 4)
+			m_SuppressCycle = 0;
+		if (m_SuppressCycle > 2.4)
+			return false;                // the steps forward between the bursts of fire
+		m_SuppressCheckIn -= dt;
+		if (m_SuppressCheckIn <= 0)
+		{
+			m_SuppressCheckIn = 0.5;
+			vector supTo = m_LastSeenPos + Vector(0, 1.1, 0);
+			vector supContact;
+			m_SuppressClear = !SolidHit(EyePos(), supTo, m_Target, supContact) && !BushOnLine(EyePos(), supTo);
+		}
+		if (!m_SuppressClear)
+			return false;
+		m_Suppressing = true;
+		return true;
+	}
+
+	// what the bullet hit, by the names the game's hit effects use
+	static string ImpactSurface(Object o, vector at)
+	{
+		if (!o)
+		{
+			string ground;
+			GetGame().SurfaceGetType(at[0], at[2], ground);
+			ground.ToLower();
+			if (ground.Contains("concrete") || ground.Contains("asphalt") || ground.Contains("tarmac"))
+				return "Hit_Concrete";
+			if (ground.Contains("gravel") || ground.Contains("stone") || ground.Contains("rock"))
+				return "Hit_Gravel";
+			if (ground.Contains("grass"))
+				return "Hit_Grass";
+			if (ground.Contains("sand"))
+				return "Hit_Sand";
+			if (ground.Contains("snow"))
+				return "Hit_Snow";
+			return "Hit_Dirt";
+		}
+		if (o.IsTree())
+			return "Hit_Wood";
+		if (o.IsBush())
+			return "Hit_Foliage";
+		if (o.IsTransport())
+			return "Hit_Metal";
+		string name = o.GetType() + " " + o.GetShapeName();
+		name.ToLower();
+		if (name.Contains("glass") || name.Contains("window"))
+			return "Hit_Glass";
+		if (name.Contains("wood") || name.Contains("plank") || name.Contains("shed") || name.Contains("barn") || name.Contains("hut") || name.Contains("crate") || name.Contains("pallet") || name.Contains("lumber"))
+			return "Hit_Wood";
+		if (name.Contains("metal") || name.Contains("container") || name.Contains("tank") || name.Contains("garage") || name.Contains("hangar") || name.Contains("wreck") || name.Contains("pipe") || name.Contains("mil_fence") || name.Contains("net") || name.Contains("tin") || name.Contains("rail"))
+			return "Hit_Metal";
+		if (name.Contains("brick"))
+			return "Hit_Mud_Brick";
+		if (name.Contains("sandbag") || name.Contains("hbarrier") || name.Contains("hesco"))
+			return "Hit_Sand";
+		return "Hit_Concrete";
 	}
 
 	// glass (a few centimetres), not a wall

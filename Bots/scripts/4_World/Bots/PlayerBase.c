@@ -87,7 +87,16 @@ modded class PlayerBase
 			{
 				string shotAmmo;
 				if (ctx.Read(shotAmmo))
+				{
 					BotsClient.PlayShot(this, shotAmmo);
+					bool shotImpact;
+					vector impactAt;
+					vector impactNormal;
+					vector impactDir;
+					string impactSurface;
+					if (ctx.Read(shotImpact) && shotImpact && ctx.Read(impactAt) && ctx.Read(impactNormal) && ctx.Read(impactDir) && ctx.Read(impactSurface))
+						BotsClient.PlayImpact(shotAmmo, impactAt, impactNormal, impactDir, impactSurface);
+				}
 			}
 			return;
 		}
