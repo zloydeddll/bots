@@ -623,21 +623,21 @@ class BotBrain : Managed
 		return true;
 	}
 
-	// the KPK mod (if it is on the server): military bots spare the members of the military group (ОКСОП),
-	// Monolith bots the members of Monolith (the group ids from the KPK settings)
+	// the KPK mod (if it is on the server): military bots spare the members of the military group (ОКСОП)
+	// and the scientists, Monolith bots the members of Monolith (the group ids from the KPK settings)
 	static bool KpkFriendOf(PlayerBase pb, int faction)
 	{
 #ifdef KPK
 		KPK_Server kpk = KPK_Server.Get();
 		if (!kpk || !kpk.m_Settings || !pb || !pb.GetIdentity())
 			return false;
-		string groupId = kpk.m_Settings.MilitaryFaction;
-		if (faction == BotsFactionId.MONOLITH)
-			groupId = kpk.m_Settings.MonolithFaction;
-		if (groupId == "")
-			return false;
 		KPK_Faction f = kpk.FactionOf(pb.GetIdentity().GetPlainId());
-		return f && f.Id == groupId;
+		if (!f || f.Id == "")
+			return false;
+		if (faction == BotsFactionId.MONOLITH)
+			return f.Id == kpk.m_Settings.MonolithFaction;
+		// the military spare their own (ОКСОП) and the scientists
+		return f.Id == kpk.m_Settings.MilitaryFaction || f.Id == kpk.m_Settings.ScienceFaction;
 #else
 		return false;
 #endif
