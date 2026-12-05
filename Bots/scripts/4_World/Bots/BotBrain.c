@@ -250,7 +250,9 @@ class BotBrain : Managed
 				vector goal = ChaseGoal();
 				// a new path only when the goal moved, or a clearly shorter one: otherwise, with the enemy
 				// behind a long fence, the way flips from one end of it to the other and back (pacing)
-				if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 5)
+				if (m_DetourFor > 0 && m_Path.Count() > 0)
+					m_ReplanIn = 1;      // round a wall the navmesh does not know: no new path now
+				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, goal) > 5)
 					PlanPath(goal);
 				else if (m_ReplanIn <= 0)
 					ReplanIfBetter(goal);
@@ -292,6 +294,11 @@ class BotBrain : Managed
 			OpenNearDoors(dt);
 		if (walking)
 		{
+			if (m_DetourFor > 0)
+			{
+				m_DetourFor -= dt;
+				m_NeedReplan = false;    // going round the end of the wall: the navmesh path would lead back into it
+			}
 			if (m_NeedReplan && m_AvoidFor <= 0 && m_Path.Count() > 0)
 			{
 				m_NeedReplan = false;
@@ -314,7 +321,7 @@ class BotBrain : Managed
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (Blocked(wantYaw) && !TryClimb(wantYaw))
+						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && !StartDetour(pos, wantYaw))
 							StartAvoid(wantYaw);
 					}
 				}
@@ -1695,6 +1702,64 @@ class BotBrain : Managed
 			SetTarget(shooter);
 	}
 
+	// a wall / fence placed on the map later is not in the navmesh: the path goes straight through it. Then the
+	// bot looks along the wall, both ways, for its end (a place to walk to, from where the way on is free)
+	float m_DetourFor;
+
+	protected bool WalkClear(vector a, vector b)
+	{
+		vector contact;
+		if (SolidHit(a + Vector(0, 0.5, 0), b + Vector(0, 0.5, 0), null, contact))
+			return false;
+		if (SolidHit(a + Vector(0, 1.3, 0), b + Vector(0, 1.3, 0), null, contact))
+			return false;
+		return true;
+	}
+
+	protected bool StartDetour(vector pos, float yaw)
+	{
+		vector dir = Vector(yaw, 0, 0).AnglesToVector();
+		dir[1] = 0;
+		dir.Normalize();
+		vector side = Vector(dir[2], 0, -dir[0]);
+		vector back = pos - dir * 0.6;           // a little off the wall, so the look along it is not inside it
+		back[1] = GetGame().SurfaceY(back[0], back[2]);
+		// the side nearer the goal first
+		float first = 1;
+		if (m_Path.Count() > 0)
+		{
+			vector last = m_Path[m_Path.Count() - 1];
+			if (vector.Dot(last - pos, side) < 0)
+				first = -1;
+		}
+		for (int k = 2; k <= 40; k += 2)
+		{
+			for (int s = 0; s < 2; s++)
+			{
+				float sgn = first;
+				if (s == 1)
+					sgn = -first;
+				vector along = back + side * (sgn * k);
+				along[1] = GetGame().SurfaceY(along[0], along[2]);
+				if (!WalkClear(back, along))
+					continue;                    // that way the wall turns / something is in the way
+				vector past = along + dir * 4;
+				past[1] = GetGame().SurfaceY(past[0], past[2]);
+				if (!WalkClear(along, past))
+					continue;                    // the wall still goes on here
+				int at = m_PathIdx;
+				if (at > m_Path.Count())
+					at = m_Path.Count();
+				m_Path.InsertAt(past, at);
+				m_Path.InsertAt(along, at);
+				m_DetourFor = 4 + k * 0.6;
+				m_AvoidFor = 0;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// chasing without getting closer (8 s): the way is cut off - hold a position for a while
 	float m_ChaseHold;
 	float m_ChaseCheckIn;
@@ -1703,6 +1768,8 @@ class BotBrain : Managed
 
 	protected void ChaseProgress(float dt, vector pos)
 	{
+		if (m_DetourFor > 0)
+			return;                  // walking along a wall to its end: that is progress too
 		m_ChaseCheckIn -= dt;
 		if (m_ChaseCheckIn > 0)
 			return;
@@ -2447,8 +2514,11 @@ class BotBrain : Managed
 					GiveUpGoal();       // that place cannot be reached: another one
 					m_StuckTimes = 0;
 				}
-				StartAvoid(yaw);
-				m_NeedReplan = m_Path.Count() > 0;
+				if (!StartDetour(m_Bot.GetPosition(), yaw))
+				{
+					StartAvoid(yaw);
+					m_NeedReplan = m_Path.Count() > 0;
+				}
 			}
 		}
 		else
