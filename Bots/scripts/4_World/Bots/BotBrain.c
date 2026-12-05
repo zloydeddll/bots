@@ -163,7 +163,10 @@ class BotBrain : Managed
 		m_UnderFire -= dt;
 		m_FlashIn -= dt;
 		if (m_State == BotBrainState.COMBAT && m_Target)
+		{
 			Siege(dt);
+			TryFlash();
+		}
 
 		float speed = 0;
 		bool raise = false;
@@ -1582,28 +1585,51 @@ class BotBrain : Managed
 				m_Path.Clear();
 			}
 		}
-		if (m_Role == BotsRoleId.RIFLEMAN && m_FlashIn <= 0 && foeDist > 5 && foeDist < 30 && m_SinceSeen > 4)
+	}
+
+	// a flashbang: at an enemy hiding close by (a house, behind a wall), or at one who sits in a cover
+	// and shoots back while this rifleman is in a cover too
+	static int s_FlashLogs;
+
+	protected void TryFlash()
+	{
+		if (m_Role != BotsRoleId.RIFLEMAN || m_FlashIn > 0 || !m_Target || !m_Target.IsMan())
+			return;
+		m_FlashIn = 2;
+		vector pos = m_Bot.GetPosition();
+		vector foePos = m_Target.GetPosition();
+		float foeDist = vector.Distance(pos, foePos);
+		if (foeDist < 6 || foeDist > 32)
+			return;
+		if (m_Tactic == BotTactic.MOVE || m_Tactic == BotTactic.HIDE)
+			return;
+		bool hidden = !m_Sees && m_SinceSeen > 3;
+		bool dug = m_Tactic == BotTactic.COVER && m_CoverFor > 3 && Math.RandomFloat01() < 0.35;
+		if (!hidden && !dug)
+			return;
+		BotsServer srv = BotsServer.Get();
+		if (!srv || srv.Global().FlashSeconds <= 0)
+			return;
+		// not the whole camp at once
+		if (!s_CampFlashAt)
+			s_CampFlashAt = new map<int, int>();
+		int now = GetGame().GetTime();
+		int last;
+		if (s_CampFlashAt.Find(m_CampId, last) && now - last < 8000)
+			return;
+		vector at = foePos;
+		if (hidden)
+			at = m_LastSeenPos;
+		bool ok = StartThrow(at);
+		if (s_FlashLogs < 10)
 		{
-			m_FlashIn = 3;
-			if (m_Tactic == BotTactic.MOVE || m_Tactic == BotTactic.HIDE)
-				return;
-			BotsServer srv = BotsServer.Get();
-			if (!srv || srv.Global().FlashSeconds <= 0)
-				return;
-			if (!m_Target.IsMan())
-				return;
-			// not the whole camp at once
-			if (!s_CampFlashAt)
-				s_CampFlashAt = new map<int, int>();
-			int now = GetGame().GetTime();
-			int last;
-			if (s_CampFlashAt.Find(m_CampId, last) && now - last < 10000)
-				return;
-			if (StartThrow(foePos))
-			{
-				s_CampFlashAt.Set(m_CampId, now);
-				m_FlashIn = srv.Global().FlashSeconds * Math.RandomFloat(0.8, 1.3);
-			}
+			s_FlashLogs++;
+			Print("[Bots] camp " + m_CampId + ": a flashbang at " + foeDist + " m, hidden=" + B(hidden) + " start=" + B(ok) + " cmd " + m_Bot.GetCurrentCommandID());
+		}
+		if (ok)
+		{
+			s_CampFlashAt.Set(m_CampId, now);
+			m_FlashIn = srv.Global().FlashSeconds * Math.RandomFloat(0.8, 1.3);
 		}
 	}
 

@@ -112,7 +112,7 @@ class BotsGlobal
 
 class BotsConfig
 {
-	int Version = 2;
+	int Version = 3;
 	int NextCampId = 1;
 	ref BotsGlobal Global = new BotsGlobal();
 	ref array<ref BotsFaction> Factions = new array<ref BotsFaction>();
@@ -167,7 +167,10 @@ class BotsConfig
 		}
 		// an old file (version 1) knows nothing of dogs: each camp gets one
 		bool addDogs = Version < 2;
-		Version = 2;
+		// a file from before the flashbangs: the setting was read as 0 (= never)
+		if (Version < 3 && Global.FlashSeconds <= 0)
+			Global.FlashSeconds = 40;
+		Version = 3;
 		foreach (BotsCamp c : Camps)
 		{
 			if (addDogs)
