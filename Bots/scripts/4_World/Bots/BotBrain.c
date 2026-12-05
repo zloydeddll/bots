@@ -102,6 +102,8 @@ class BotBrain : Managed
 	bool m_FireReported;
 	vector m_Offset;
 
+	float m_Toughness = 1;            // role health / 100
+
 	void BotBrain(PlayerBase bot, BotsCamp camp, int role, BotsRole cfg)
 	{
 		m_Bot = bot;
@@ -118,6 +120,7 @@ class BotBrain : Managed
 			m_Range = Math.Max(20, cfg.Range);
 			m_Accuracy = Math.Clamp(cfg.Accuracy, 0, 1);
 			m_Ammo = BotsUtil.Pick(cfg.Ammo);
+			m_Toughness = Math.Max(1, cfg.Health / 100);
 		}
 		m_State = BotBrainState.PATROL;
 		m_WaitIn = Math.RandomFloat(1, 6);
@@ -950,10 +953,13 @@ class BotBrain : Managed
 				m_UnseenUp = 0;
 			// pushing: after some seconds in a cover, forward to the next one (while the others cover him)
 			m_CoverFor += dt;
-			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 10 && !m_PeekUp && MovingMates() < 1)
+			bool heavyPush = m_Role == BotsRoleId.HEAVY && foeDist > 7;
+			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 10 && !m_PeekUp && (MovingMates() < 1 || heavyPush))
 			{
 				m_CoverFor = 0;
 				m_PushAfter = Math.RandomFloat(6, 10);
+				if (m_Role == BotsRoleId.HEAVY)
+					m_PushAfter = Math.RandomFloat(2.5, 4.5);   // the heavy goes in first
 				vector nextAt;
 				if (FindAdvance(nextAt))
 				{
@@ -1011,6 +1017,14 @@ class BotBrain : Managed
 			return;
 		}
 		m_TacticIn = 5;
+		if (m_Role == BotsRoleId.HEAVY)
+		{
+			// the heavy closes in to his shotgun's distance, cover to cover
+			m_TacticIn = 3;
+			if (foeDist > 12 && FindAdvance(place))
+				GoTo(place, BotTactic.COVER);
+			return;
+		}
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
 		if (foeDist > 15 && MovingMates() < 1 && FindAdvance(place))
@@ -2320,6 +2334,11 @@ class BotBrain : Managed
 			m_FireIn = Math.RandomFloat(2.5, 4.5);
 			return;
 		}
+		if (m_Role == BotsRoleId.HEAVY)
+		{
+			m_FireIn = Math.RandomFloat(0.4, 0.8);   // a shotgun: shot after shot, no bursts
+			return;
+		}
 		if (m_BurstLeft <= 0)
 			m_BurstLeft = Math.RandomIntInclusive(2, 5);
 		m_BurstLeft--;
@@ -2445,7 +2464,19 @@ class BotBrain : Managed
 		BotsServer dmgSrv = BotsServer.Get();
 		if (dmgSrv)
 			coef = dmgSrv.Global().BulletDamage / 100.0;
-		if (coef > 0)
+		if (coef <= 0)
+			return true;
+		int pellets = 1;
+		string ammoLow = ammo;
+		ammoLow.ToLower();
+		if (ammoLow.Contains("pellet"))
+		{
+			// buckshot: up close most of the pellets hit, far off only a few
+			float shotDist = vector.Distance(from, contact);
+			float part = Math.Clamp(1 - (shotDist - 6) / 35, 0.12, 1);
+			pellets = Math.Max(1, Math.Round(8 * part));
+		}
+		for (int pl = 0; pl < pellets; pl++)
 			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
 		return true;
 	}

@@ -44,6 +44,7 @@ class MenuBots extends AdminHudSubMenu
 	protected ButtonWidget m_BtnFaction;
 	protected EditBoxWidget m_EdRiflemen;
 	protected EditBoxWidget m_EdSnipers;
+	protected EditBoxWidget m_EdHeavies;
 	protected EditBoxWidget m_EdDogs;
 	protected EditBoxWidget m_EdRadius;
 	protected EditBoxWidget m_EdAggro;
@@ -65,6 +66,7 @@ class MenuBots extends AdminHudSubMenu
 	protected ButtonWidget m_BtnGearFaction;
 	protected ButtonWidget m_BtnRole0;
 	protected ButtonWidget m_BtnRole1;
+	protected ButtonWidget m_BtnRole2;
 	protected EditBoxWidget m_EdBodies;
 	protected EditBoxWidget m_EdWeapon;
 	protected EditBoxWidget m_EdAtts;
@@ -332,6 +334,7 @@ class MenuBots extends AdminHudSubMenu
 		m_BtnFaction = null;
 		m_EdRiflemen = null;
 		m_EdSnipers = null;
+		m_EdHeavies = null;
 		m_EdDogs = null;
 		m_EdRadius = null;
 		m_EdAggro = null;
@@ -343,6 +346,7 @@ class MenuBots extends AdminHudSubMenu
 		m_BtnGearFaction = null;
 		m_BtnRole0 = null;
 		m_BtnRole1 = null;
+		m_BtnRole2 = null;
 		m_EdBodies = null;
 		m_EdWeapon = null;
 		m_EdAtts = null;
@@ -389,19 +393,21 @@ class MenuBots extends AdminHudSubMenu
 		m_EdRiflemen = MkEdit(ex, 0.19, 0.1, 0.05);
 		MkLabel(true, "Снайперов", x, 0.25, lw, 0.05);
 		m_EdSnipers = MkEdit(ex, 0.25, 0.1, 0.05);
-		MkLabel(true, "Радиус патруля, м", x, 0.31, lw, 0.05);
-		m_EdRadius = MkEdit(ex, 0.31, 0.1, 0.05);
-		MkLabel(true, "Нападают ближе, м", x, 0.37, lw, 0.05);
-		m_EdAggro = MkEdit(ex, 0.37, 0.1, 0.05);
-		MkLabel(true, "Возрождение, мин", x, 0.43, lw, 0.05);
-		m_EdRespawn = MkEdit(ex, 0.43, 0.1, 0.05);
-		MkLabel(true, "Доберманов", x, 0.49, lw, 0.05);
-		m_EdDogs = MkEdit(ex, 0.49, 0.1, 0.05);
-		m_BtnEnabled = MkButton(true, "", x, 0.56, 0.285, 0.05);
-		m_BtnHere = MkButton(true, "", x + 0.295, 0.56, 0.285, 0.05);
-		m_PosLabel = MkLabel(true, "", x, 0.62, 0.58, 0.04);
-		m_BtnSaveCamp = MkButton(true, "Сохранить лагерь", x, 0.67, 0.58, 0.06);
-		MultilineTextWidget hint = MkText(x, 0.75, 0.58, 0.2);
+		MkLabel(true, "Тяжёлых", x, 0.31, lw, 0.05);
+		m_EdHeavies = MkEdit(ex, 0.31, 0.1, 0.05);
+		MkLabel(true, "Радиус патруля, м", x, 0.37, lw, 0.05);
+		m_EdRadius = MkEdit(ex, 0.37, 0.1, 0.05);
+		MkLabel(true, "Нападают ближе, м", x, 0.43, lw, 0.05);
+		m_EdAggro = MkEdit(ex, 0.43, 0.1, 0.05);
+		MkLabel(true, "Возрождение, мин", x, 0.49, lw, 0.05);
+		m_EdRespawn = MkEdit(ex, 0.49, 0.1, 0.05);
+		MkLabel(true, "Доберманов", x, 0.55, lw, 0.05);
+		m_EdDogs = MkEdit(ex, 0.55, 0.1, 0.05);
+		m_BtnEnabled = MkButton(true, "", x, 0.62, 0.285, 0.05);
+		m_BtnHere = MkButton(true, "", x + 0.295, 0.62, 0.285, 0.05);
+		m_PosLabel = MkLabel(true, "", x, 0.68, 0.58, 0.04);
+		m_BtnSaveCamp = MkButton(true, "Сохранить лагерь", x, 0.73, 0.58, 0.06);
+		MultilineTextWidget hint = MkText(x, 0.81, 0.58, 0.16);
 		if (hint)
 			hint.SetText("Новый лагерь ставится там, где вы стоите. Боты появляются, когда игрок ближе «Общее → Появляются», и ходят в радиусе патруля. Игрок ближе «Нападают ближе» — атакуют всем лагерем. Убитые возвращаются через время возрождения.");
 	}
@@ -409,8 +415,9 @@ class MenuBots extends AdminHudSubMenu
 	protected void BuildGear()
 	{
 		m_BtnGearFaction = MkButton(true, "", 0.0, 0.07, 0.3, 0.05);
-		m_BtnRole0 = MkButton(true, BotsDefaults.RoleName(0), 0.32, 0.07, 0.33, 0.05);
-		m_BtnRole1 = MkButton(true, BotsDefaults.RoleName(1), 0.67, 0.07, 0.33, 0.05);
+		m_BtnRole0 = MkButton(true, BotsDefaults.RoleName(0), 0.32, 0.07, 0.22, 0.05);
+		m_BtnRole1 = MkButton(true, BotsDefaults.RoleName(1), 0.55, 0.07, 0.22, 0.05);
+		m_BtnRole2 = MkButton(true, BotsDefaults.RoleName(2), 0.78, 0.07, 0.22, 0.05);
 
 		float lw = 0.18;
 		float ex = lw;
@@ -489,7 +496,7 @@ class MenuBots extends AdminHudSubMenu
 		int sel = -1;
 		foreach (BotsCamp c : Cfg().Camps)
 		{
-			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers + "/" + c.Dogs;
+			string row = "#" + c.Id + "  " + c.Name + "  ·  " + BotsDefaults.FactionName(c.Faction) + "  ·  " + c.Riflemen + "/" + c.Snipers + "/" + c.Heavies + "/" + c.Dogs;
 			if (!c.Enabled)
 				row += "  ·  выкл";
 			int r = m_CampList.AddItem(row, null, 0);
@@ -528,6 +535,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdFaction = c.Faction;
 		Put(m_EdRiflemen, c.Riflemen.ToString());
 		Put(m_EdSnipers, c.Snipers.ToString());
+		Put(m_EdHeavies, c.Heavies.ToString());
 		Put(m_EdDogs, c.Dogs.ToString());
 		Put(m_EdRadius, Num(c.Radius));
 		Put(m_EdAggro, Num(c.Aggro));
@@ -567,6 +575,7 @@ class MenuBots extends AdminHudSubMenu
 		c.Faction = m_EdFaction;
 		c.Riflemen = IntOf(m_EdRiflemen, 4);
 		c.Snipers = IntOf(m_EdSnipers, 1);
+		c.Heavies = IntOf(m_EdHeavies, 1);
 		c.Dogs = IntOf(m_EdDogs, 1);
 		c.Radius = FloatOf(m_EdRadius, 35);
 		c.Aggro = FloatOf(m_EdAggro, 70);
@@ -625,6 +634,7 @@ class MenuBots extends AdminHudSubMenu
 		SetText(m_BtnGearFaction, "Фракция: " + facName + "  >");
 		SetText(m_BtnRole0, RoleTitle(0));
 		SetText(m_BtnRole1, RoleTitle(1));
+		SetText(m_BtnRole2, RoleTitle(2));
 		if (!m_FacDraft)
 		{
 			Put(m_EdBodies, "");
@@ -900,6 +910,7 @@ class MenuBots extends AdminHudSubMenu
 		}
 		if (w == m_BtnRole0) { PickRole(0); return true; }
 		if (w == m_BtnRole1) { PickRole(1); return true; }
+		if (w == m_BtnRole2) { PickRole(2); return true; }
 		if (w == m_BtnGearReset)
 		{
 			MakeDraft();

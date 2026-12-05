@@ -48,7 +48,19 @@ modded class PlayerBase
 	{
 		super.EEHitBy(damageResult, damageType, source, component, dmgZone, ammo, modelPos, speedCoef);
 		if (m_BotsBrain && GetGame().IsServer() && IsAlive())
+		{
+			// a tougher fighter (health over 100): part of the damage comes back at once
+			if (m_BotsBrain.m_Toughness > 1 && damageResult)
+			{
+				float took = damageResult.GetDamage("", "Health");
+				if (took > 0)
+					AddHealth("", "Health", took * (1 - 1 / m_BotsBrain.m_Toughness));
+				float bled = damageResult.GetDamage("", "Blood");
+				if (bled > 0)
+					AddHealth("", "Blood", bled * (1 - 1 / m_BotsBrain.m_Toughness));
+			}
 			m_BotsBrain.OnHit(source);
+		}
 	}
 
 	override void EEKilled(Object killer)

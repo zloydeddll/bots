@@ -29,7 +29,8 @@ class BotsRoleId
 {
 	static const int RIFLEMAN = 0;
 	static const int SNIPER = 1;
-	static const int COUNT = 2;          // (the grenadier, role 2, was removed: too strong)
+	static const int HEAVY = 2;          // close quarters: a shotgun, heavy armour, presses forward
+	static const int COUNT = 3;          // (role 2 was once the grenadier: old files get the heavy instead)
 };
 
 // what one kind of fighter of a faction carries. Lists: comma or new line between items;
@@ -83,6 +84,7 @@ class BotsCamp
 	float Aggro = 70;            // a player closer than this is attacked (the snipers watch farther)
 	int Riflemen = 4;
 	int Snipers = 1;
+	int Heavies = 1;             // heavy fighters (shotguns)
 	int Dogs = 1;                // dobermanns walking with the bots and attacking with them
 	int Grenadiers;              // not used any more (the grenadiers were removed); kept so old files load
 	int RespawnMinutes = 20;     // a killed bot comes back after this time (when no player is near)
@@ -92,7 +94,14 @@ class BotsCamp
 	{
 		if (role == BotsRoleId.SNIPER)
 			return Snipers;
+		if (role == BotsRoleId.HEAVY)
+			return Heavies;
 		return Riflemen;
+	}
+
+	int Total()
+	{
+		return Riflemen + Snipers + Heavies;
 	}
 };
 
@@ -112,7 +121,7 @@ class BotsGlobal
 
 class BotsConfig
 {
-	int Version = 3;
+	int Version = 4;
 	int NextCampId = 1;
 	ref BotsGlobal Global = new BotsGlobal();
 	ref array<ref BotsFaction> Factions = new array<ref BotsFaction>();
@@ -158,6 +167,9 @@ class BotsConfig
 			}
 			if (!f.Roles)
 				f.Roles = new array<ref BotsRole>();
+			// an old file: role 2 is the removed grenadier -> the heavy fighter
+			if (Version < 4 && f.Roles.Count() > BotsRoleId.HEAVY)
+				f.Roles.Set(BotsRoleId.HEAVY, def.Roles[BotsRoleId.HEAVY]);
 			for (int r = f.Roles.Count(); r < BotsRoleId.COUNT; r++)
 				f.Roles.Insert(def.Roles[r]);
 			if (f.Name == "")
@@ -167,14 +179,17 @@ class BotsConfig
 		}
 		// an old file (version 1) knows nothing of dogs: each camp gets one
 		bool addDogs = Version < 2;
+		bool addHeavies = Version < 4;
 		// a file from before the flashbangs: the setting was read as 0 (= never)
 		if (Version < 3 && Global.FlashSeconds <= 0)
 			Global.FlashSeconds = 40;
-		Version = 3;
+		Version = 4;
 		foreach (BotsCamp c : Camps)
 		{
 			if (addDogs)
 				c.Dogs = 1;
+			if (addHeavies)
+				c.Heavies = 1;
 			c.Grenadiers = 0;
 			if (c.Id >= NextCampId)
 				NextCampId = c.Id + 1;
@@ -195,6 +210,8 @@ class BotsDefaults
 	{
 		if (role == BotsRoleId.SNIPER)
 			return "Снайпер";
+		if (role == BotsRoleId.HEAVY)
+			return "Тяжёлый";
 		return "Стрелок";
 	}
 
@@ -208,13 +225,23 @@ class BotsDefaults
 		{
 			f.Roles.Insert(new BotsRole("Стрелок", "M4A1", "M4_OEBttstck, M4_PlasticHndgrd, M68Optic", "Mag_STANAG_30Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet", 150, 0.6));
 			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, BalaclavaMask_Black, GhillieHood_Woodland", 350, 0.7));
+			f.Roles.Insert(MakeHeavy("TTsKOJacket_Camo, TTSKOPants, MilitaryBoots_Black, GP5GasMask, PlateCarrierVest, TacticalGloves_Black, GorkaHelmet"));
 		}
 		else
 		{
 			f.Roles.Insert(new BotsRole("Стрелок", "AKM", "AK_WoodBttstck, AK_WoodHndgrd", "Mag_AKM_30Rnd", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, BallisticHelmet_Green, PlateCarrierVest, TacticalGloves_Green", 150, 0.6));
 			f.Roles.Insert(new BotsRole("Снайпер", "SVD", "PSO1Optic", "Mag_SVD_10Rnd", "GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, GhillieHood_Woodland, TacticalGloves_Green", 350, 0.7));
+			f.Roles.Insert(MakeHeavy("GorkaEJacket_Summer, GorkaPants_Summer, MilitaryBoots_Black, GP5GasMask, BallisticHelmet_Green, PlateCarrierVest, TacticalGloves_Green"));
 		}
 		return f;
+	}
+
+	// the heavy: a Saiga shotgun, close range, takes twice the hits
+	static BotsRole MakeHeavy(string gear)
+	{
+		BotsRole r = new BotsRole("Тяжёлый", "Saiga", "Saiga_Bttstck", "Mag_Saiga_8Rnd", gear, 45, 0.55);
+		r.Health = 200;
+		return r;
 	}
 };
 

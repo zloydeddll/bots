@@ -228,7 +228,7 @@ class BotsServer
 		BotsCampState st;
 		if (m_States.Find(camp.Id, st))
 		{
-			if (st.Slots.Count() == camp.Riflemen + camp.Snipers && st.Dogs.Count() == BotsUtil.ClampInt(camp.Dogs, 0, 10))
+			if (st.Slots.Count() == camp.Total() && st.Dogs.Count() == BotsUtil.ClampInt(camp.Dogs, 0, 10))
 				return st;
 			Deactivate(st);
 		}
@@ -601,6 +601,7 @@ class BotsServer
 		camp.Aggro = Math.Clamp(camp.Aggro, 5, 500);
 		camp.Riflemen = BotsUtil.ClampInt(camp.Riflemen, 0, 30);
 		camp.Snipers = BotsUtil.ClampInt(camp.Snipers, 0, 30);
+		camp.Heavies = BotsUtil.ClampInt(camp.Heavies, 0, 30);
 		camp.Dogs = BotsUtil.ClampInt(camp.Dogs, 0, 10);
 		camp.Grenadiers = 0;
 		camp.RespawnMinutes = BotsUtil.ClampInt(camp.RespawnMinutes, 1, 1440);
@@ -642,6 +643,7 @@ class BotsServer
 			fac.Roles.Insert(old.Roles[fac.Roles.Count()]);
 		foreach (BotsRole r : fac.Roles)
 		{
+			r.Health = Math.Clamp(r.Health, 10, 1000);
 			r.Range = Math.Clamp(r.Range, 20, 1000);
 			r.Accuracy = Math.Clamp(r.Accuracy, 0, 1);
 		}
