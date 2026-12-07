@@ -15,6 +15,9 @@ class MenuBots extends AdminHudSubMenu
 	protected static const int TAB_CAMPS = 0;
 	protected static const int TAB_GEAR = 1;
 	protected static const int TAB_COMMON = 2;
+	protected static const int TAB_MAP = 3;
+	protected static const string CAMP_ICON = "\\DZ\\gear\\navigation\\data\\map_camp_ca.paa";
+	protected static const string ME_ICON = "\\DZ\\gear\\navigation\\data\\map_viewpoint_ca.paa";
 
 	protected bool m_Init;
 	protected Widget m_Content;
@@ -25,6 +28,7 @@ class MenuBots extends AdminHudSubMenu
 	protected ButtonWidget m_TabBtnCamps;
 	protected ButtonWidget m_TabBtnGear;
 	protected ButtonWidget m_TabBtnCommon;
+	protected ButtonWidget m_TabBtnMap;
 	protected TextWidget m_Status;
 	protected int m_DataVer = -1;
 	protected int m_MsgVer = -1;
@@ -105,6 +109,12 @@ class MenuBots extends AdminHudSubMenu
 
 	protected ref array<ref BotsTextBox> m_Boxes = new array<ref BotsTextBox>();
 
+	// map: the camps of all factions (double click on one opens it)
+	protected MapWidget m_Map;
+	protected ButtonWidget m_BtnMapMe;
+	protected ButtonWidget m_BtnMapCamp;
+	protected float m_MapRedrawIn;
+
 	override void OnCreate(Widget RootW)
 	{
 		super.OnCreate(RootW);
@@ -127,7 +137,8 @@ class MenuBots extends AdminHudSubMenu
 		m_TabBtnCamps = MkButton(false, "Лагеря", 0.0, 0.0, 0.15, 0.05);
 		m_TabBtnGear = MkButton(false, "Фракции", 0.155, 0.0, 0.15, 0.05);
 		m_TabBtnCommon = MkButton(false, "Общее", 0.31, 0.0, 0.15, 0.05);
-		m_Status = MkLabel(false, "", 0.47, 0.0, 0.53, 0.05);
+		m_TabBtnMap = MkButton(false, "Карта", 0.465, 0.0, 0.15, 0.05);
+		m_Status = MkLabel(false, "", 0.625, 0.0, 0.375, 0.05);
 		if (m_Status)
 			m_Status.SetColor(ARGB(255, 233, 163, 61));
 		m_Init = true;
@@ -285,6 +296,8 @@ class MenuBots extends AdminHudSubMenu
 				BuildGear();
 			else if (tab == TAB_COMMON)
 				BuildCommon();
+			else if (tab == TAB_MAP)
+				BuildMap();
 			else
 				BuildCamps();
 			EnterTab(tab);
@@ -310,6 +323,11 @@ class MenuBots extends AdminHudSubMenu
 			if (!m_FacDraft)
 				MakeDraft();
 			FillGear();
+		}
+		else if (tab == TAB_MAP)
+		{
+			FitMap();
+			RedrawMap();
 		}
 		else
 		{
@@ -387,6 +405,9 @@ class MenuBots extends AdminHudSubMenu
 		m_EdFlash = null;
 		m_BtnFight = null;
 		m_BtnSaveCommon = null;
+		m_Map = null;
+		m_BtnMapMe = null;
+		m_BtnMapCamp = null;
 		m_Built = -1;
 	}
 
@@ -502,6 +523,116 @@ class MenuBots extends AdminHudSubMenu
 		MultilineTextWidget hint = MkText(0.0, 0.88, 1.0, 0.11);
 		if (hint)
 			hint.SetText("Заражённых боты бьют всегда, других существ — если в имени класса есть одно из слов (Wolf, Bear, Bloodsucker...). Пси-поле (мод Psi Zone) ранит фракции, у которых «Пси действует: да».  Права VPP: окно — MenuBots, команды — Bots:Admin. Файл: profiles/Bots/bots.json.");
+	}
+
+	protected void BuildMap()
+	{
+		m_Map = MapWidget.Cast(Make(true, "botsvpp_map.layout", 0.0, 0.07, 1.0, 0.85));
+		m_BtnMapMe = MkButton(true, "Ко мне", 0.0, 0.93, 0.18, 0.055);
+		m_BtnMapCamp = MkButton(true, "К выбранному лагерю", 0.19, 0.93, 0.26, 0.055);
+		MkLabel(true, "Двойной клик по лагерю — открыть его. Цвет — фракция, серый — выключен.", 0.47, 0.93, 0.53, 0.055);
+	}
+
+	// all camps in sight (or the selected one up close)
+	protected void FitMap()
+	{
+		if (!m_Map)
+			return;
+		BotsCamp sel = SelectedCamp();
+		if (sel)
+		{
+			m_Map.SetScale(0.12);
+			m_Map.SetMapPos(sel.Pos);
+			return;
+		}
+		PlayerBase me = PlayerBase.Cast(GetGame().GetPlayer());
+		m_Map.SetScale(0.45);
+		if (me)
+			m_Map.SetMapPos(me.GetPosition());
+	}
+
+	protected void RedrawMap()
+	{
+		if (!m_Map)
+			return;
+		m_Map.ClearUserMarks();
+		if (Cfg())
+		{
+			foreach (BotsCamp c : Cfg().Camps)
+			{
+				int color = FactionColor(c.Faction);
+				if (!c.Enabled)
+					color = ARGB(255, 140, 140, 150);
+				string label = "#" + c.Id + " " + c.Name + " · " + Cfg().FactionName(c.Faction) + " · " + c.Total() + " бот.";
+				if (c.Dogs > 0)
+					label += " + " + c.Dogs + " соб.";
+				if (c.Id == m_CampSel)
+					label = "► " + label;
+				m_Map.AddUserMark(c.Pos, label, color, CAMP_ICON);
+			}
+		}
+		PlayerBase me = PlayerBase.Cast(GetGame().GetPlayer());
+		if (me)
+			m_Map.AddUserMark(me.GetPosition(), "Я", ARGB(255, 255, 255, 255), ME_ICON);
+	}
+
+	// the camp whose mark is nearest to a point of the screen (within 40 px)
+	protected int CampAtScreen(int mx, int my)
+	{
+		if (!m_Map || !Cfg())
+			return 0;
+		int best = 0;
+		float bestD = 40;
+		foreach (BotsCamp c : Cfg().Camps)
+		{
+			vector sp = m_Map.MapToScreen(c.Pos);
+			float dx = sp[0] - mx;
+			float dy = sp[1] - my;
+			float d = Math.Sqrt(dx * dx + dy * dy);
+			if (d < bestD)
+			{
+				bestD = d;
+				best = c.Id;
+			}
+		}
+		return best;
+	}
+
+	override bool OnDoubleClick(Widget w, int x, int y, int button)
+	{
+		if (button == MouseState.LEFT && m_Map && w == m_Map)
+		{
+			int mx;
+			int my;
+			GetMousePos(mx, my);
+			int id = CampAtScreen(mx, my);
+			if (id <= 0)
+			{
+				vector at = m_Map.ScreenToMap(Vector(mx, my, 0));
+				OnMsg("Здесь нет лагеря (X " + Math.Round(at[0]) + ", Z " + Math.Round(at[2]) + ")");
+				return true;
+			}
+			m_CampSel = id;
+			// the map goes with its tab: not while it is still handing out this click
+			GetGame().GetCallQueue(CALL_CATEGORY_GUI).CallLater(OpenCampsTab, 1, false);
+			OnMsg("Лагерь #" + id + " открыт");
+			return true;
+		}
+		return super.OnDoubleClick(w, x, y, button);
+	}
+
+	void OpenCampsTab()
+	{
+		if (m_Init && IsSubMenuVisible())
+			ShowTab(TAB_CAMPS);
+	}
+
+
+	override void HideBrokenWidgets(bool state)
+	{
+		super.HideBrokenWidgets(state);
+		if (m_Map)
+			m_Map.Show(!state);
 	}
 
 	// ---------------------------------------------------------------- data
@@ -932,6 +1063,20 @@ class MenuBots extends AdminHudSubMenu
 			{
 				FillCommon();
 			}
+			else if (m_Built == TAB_MAP)
+			{
+				RedrawMap();
+			}
+		}
+		if (m_Map)
+		{
+			// the «Я» mark follows the admin
+			m_MapRedrawIn -= timeslice;
+			if (m_MapRedrawIn <= 0)
+			{
+				m_MapRedrawIn = 1;
+				RedrawMap();
+			}
 		}
 
 		if (m_CampList)
@@ -958,6 +1103,25 @@ class MenuBots extends AdminHudSubMenu
 		if (w == m_TabBtnCamps) { ShowTab(TAB_CAMPS); return true; }
 		if (w == m_TabBtnGear) { ShowTab(TAB_GEAR); return true; }
 		if (w == m_TabBtnCommon) { ShowTab(TAB_COMMON); return true; }
+		if (w == m_TabBtnMap) { ShowTab(TAB_MAP); return true; }
+		if (w == m_BtnMapMe && m_Map)
+		{
+			PlayerBase meMap = PlayerBase.Cast(GetGame().GetPlayer());
+			if (meMap)
+				m_Map.SetMapPos(meMap.GetPosition());
+			return true;
+		}
+		if (w == m_BtnMapCamp)
+		{
+			if (!SelectedCamp())
+			{
+				OnMsg("Выберите лагерь во вкладке «Лагеря» или двойным кликом на карте");
+				return true;
+			}
+			FitMap();
+			return true;
+		}
+
 
 		// camps
 		if (w == m_BtnNewCamp)
