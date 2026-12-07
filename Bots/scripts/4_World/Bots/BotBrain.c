@@ -904,7 +904,13 @@ class BotBrain : Managed
 		if (spine >= 0)
 			return t.GetBonePositionWS(spine);
 		if (creature)
+		{
+			// a mutant of another mod (no such bone): the middle of its body, whatever its size
+			vector box[2];
+			if (t.GetCollisionBox(box))
+				return t.ModelToWorld((box[0] + box[1]) * 0.5);
 			return t.GetPosition() + Vector(0, 0.6, 0);
+		}
 		return t.GetPosition() + Vector(0, 1.2, 0);
 	}
 
@@ -2880,6 +2886,11 @@ class BotBrain : Managed
 
 	protected void NewOffset()
 	{
+		if (SureTarget())
+		{
+			m_Offset = vector.Zero;      // mutants / infected: every shot at the middle of the body
+			return;
+		}
 		float dist = 50;
 		if (m_Target)
 			dist = vector.Distance(m_Bot.GetPosition(), m_Target.GetPosition());
@@ -3195,6 +3206,15 @@ class BotBrain : Managed
 		}
 		if (victim && victim.IsAlive() && IsFriend(victim))
 			return false;
+		// a mutant / infected: the shot always hits it when the way is free (the ray often passes through the
+		// thin or missing fire geometry of mutants from other mods, so no bullet ever counted)
+		if (SureTarget() && !(m_Suppressing && !m_Sees) && victim != m_Target)
+		{
+			victim = m_Target;
+			contact = AimPoint(m_Target);
+			tracerEnd = contact;
+			impact = false;
+		}
 
 		// the sound and the flash for the players
 		ScriptRPC rpc = new ScriptRPC();
@@ -3216,10 +3236,18 @@ class BotBrain : Managed
 			return true;                                   // a wall, a tree...
 		if (!victim.IsMan() && !DayZCreature.Cast(victim))
 			return true;
+		bool creatureHit = DayZCreature.Cast(victim) != null;
 		float coef = 0.4;
+		if (creatureHit)
+			coef = 3;
 		BotsServer dmgSrv = BotsServer.Get();
 		if (dmgSrv)
-			coef = dmgSrv.Global().BulletDamage / 100.0;
+		{
+			if (creatureHit)
+				coef = dmgSrv.Global().MutantDamage / 100.0;
+			else
+				coef = dmgSrv.Global().BulletDamage / 100.0;
+		}
 		if (coef <= 0)
 			return true;
 		int pellets = 1;
@@ -3232,10 +3260,45 @@ class BotBrain : Managed
 			float part = Math.Clamp(1 - (shotDist - 6) / 35, 0.12, 1);
 			pellets = Math.Max(1, Math.Round(8 * part));
 		}
+		if (creatureHit)
+		{
+			HurtCreature(victim, wpn, ammo, contact, pellets, coef);
+			return true;
+		}
 		for (int pl = 0; pl < pellets; pl++)
 			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, HitZone(), ammo, victim.WorldToModel(contact), coef);
 		return true;
 	}
+
+	// the target is a creature (a mutant, an animal, an infected): shots at it never miss
+	protected bool SureTarget()
+	{
+		return m_Target && DayZCreature.Cast(m_Target) != null;
+	}
+
+	// the damage of the cartridge on a creature. Mutants of other mods often have damage zones of their own
+	// (a bullet into «Torso» did nothing) or take little from a shot that is not a player's: whatever the
+	// game did not take off, is taken off the creature's health directly
+	protected void HurtCreature(EntityAI victim, Weapon_Base wpn, string ammo, vector contact, int pellets, float coef)
+	{
+		float before = victim.GetHealth("", "");
+		string zone = "";                       // "" = the whole body (the zones of mutants are unknown)
+		if (DayZInfected.Cast(victim))
+			zone = HitZone();
+		vector at = victim.WorldToModel(contact);
+		for (int pl = 0; pl < pellets; pl++)
+			victim.ProcessDirectDamage(DamageType.FIRE_ARM, wpn, zone, ammo, at, coef);
+		if (!victim || !victim.IsAlive())
+			return;
+		float perRound = GetGame().ConfigGetFloat("CfgAmmo " + ammo + " DamageApplied Health damage");
+		if (perRound <= 0)
+			perRound = 60;
+		float want = perRound * pellets * coef;
+		float done = before - victim.GetHealth("", "");
+		if (done < want * 0.5)
+			victim.AddHealth("", "", -(want - done));
+	}
+
 
 	// the heavy's suppressing fire: where the enemy vanished, while the way there is free of walls and bushes
 	bool m_Suppressing;

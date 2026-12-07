@@ -94,6 +94,7 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdMutants;
 	protected EditBoxWidget m_EdPsi;
 	protected EditBoxWidget m_EdBullet;
+	protected EditBoxWidget m_EdMutantDmg;
 	protected EditBoxWidget m_EdFlash;
 	protected ButtonWidget m_BtnFight;
 	protected ButtonWidget m_BtnSaveCommon;
@@ -378,6 +379,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdMutants = null;
 		m_EdPsi = null;
 		m_EdBullet = null;
+		m_EdMutantDmg = null;
 		m_EdFlash = null;
 		m_BtnFight = null;
 		m_BtnSaveCommon = null;
@@ -485,6 +487,8 @@ class MenuBots extends AdminHudSubMenu
 		m_EdPsi = MkEdit(lw, 0.53, 0.12, 0.05);
 		MkLabel(true, "Урон пуль ботов, % от настоящего", 0.0, 0.60, lw, 0.05);
 		m_EdBullet = MkEdit(lw, 0.60, 0.12, 0.05);
+		MkLabel(true, "По мутантам, % (без промахов)", 0.55, 0.60, 0.32, 0.05);
+		m_EdMutantDmg = MkEdit(0.88, 0.60, 0.12, 0.05);
 		MkLabel(true, "Светошумовая: раз в N с на бойца (0 — нет)", 0.0, 0.67, lw, 0.05);
 		m_EdFlash = MkEdit(lw, 0.67, 0.12, 0.05);
 		m_BtnFight = MkButton(true, "", 0.0, 0.74, 0.52, 0.05);
@@ -756,6 +760,7 @@ class MenuBots extends AdminHudSubMenu
 		Put(m_EdMutants, g.MutantClasses);
 		Put(m_EdPsi, Num(g.PsiDamage));
 		Put(m_EdBullet, Num(g.BulletDamage));
+		Put(m_EdMutantDmg, Num(g.MutantDamage));
 		Put(m_EdFlash, Num(g.FlashSeconds));
 		m_EdFight = g.FightEachOther;
 		UpdateFightButton();
@@ -1069,6 +1074,8 @@ class MenuBots extends AdminHudSubMenu
 			g.MutantClasses = Val(m_EdMutants);
 			g.PsiDamage = FloatOf(m_EdPsi, 2);
 			g.BulletDamage = FloatOf(m_EdBullet, 40);
+			g.MutantDamage = FloatOf(m_EdMutantDmg, 300);
+
 			g.FlashSeconds = FloatOf(m_EdFlash, 40);
 			string gJson;
 			JsonSerializer gjs = new JsonSerializer();

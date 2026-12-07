@@ -677,6 +677,8 @@ class BotsServer
 			glob.MutantRange = Math.Clamp(glob.MutantRange, 0, 300);
 			glob.PsiDamage = Math.Clamp(glob.PsiDamage, 0, 100);
 			glob.BulletDamage = Math.Clamp(glob.BulletDamage, 0, 300);
+			glob.MutantDamage = Math.Clamp(glob.MutantDamage, 0, 3000);
+
 			glob.FlashSeconds = Math.Clamp(glob.FlashSeconds, 0, 3600);
 			m_Cfg.Global = glob;
 			Save();

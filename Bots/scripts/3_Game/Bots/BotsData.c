@@ -122,6 +122,8 @@ class BotsGlobal
 	string MutantClasses = "Wolf, Bear, Mutant, Bloodsucker, Snork, Dog, Boar, Flesh, Pseudo, Chimera, Controller, Zombie, Zmb";   // words of class names: creatures with them are mutants
 	float PsiDamage = 2;         // health per second the psi field (x its strength) takes from military bots; Monolith is immune
 	float BulletDamage = 40;     // % of the real damage of the cartridge that a bot's bullet does (100 = like a player's shot)
+	float MutantDamage = 300;    // the same for mutants / animals / infected: their shots at them never miss
+
 	float FlashSeconds = 40;     // a rifleman throws a flashbang at most once in so many seconds (0 = never)
 };
 
