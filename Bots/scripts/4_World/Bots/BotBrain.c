@@ -471,7 +471,8 @@ class BotBrain : Managed
 		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
 		line += " moveCmd=" + B(m_Bot.GetCommand_Move() != null) + " aimCmd=" + B(BotsAimCommand.Cast(m_Bot.GetCommand_Script()) != null) + " stance " + m_StanceIdx;
 		line += " tactic " + m_Tactic + " crouched=" + B(m_Crouched) + " hp " + Math.Round(m_Bot.GetHealth("", "Health"));
-		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn;
+		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn + " rounds " + m_MagLeft + "/" + m_Capacity;
+
 		Print(line);
 	}
 
@@ -2892,6 +2893,11 @@ class BotBrain : Managed
 	// and the players near hear the shot of the weapon and see the muzzle flash.
 	int m_MagLeft = -1;
 	float m_FriendInWay;
+	// the weapon the rounds were counted for: another one in the hands (an admin gave it) is counted anew
+	Weapon_Base m_MagWeapon;
+	int m_Capacity = 30;          // rounds in a full gun: magazine, inner magazine + chamber, or one per barrel
+	bool m_Loose;                 // no detachable magazine: loaded round by round (double barrel, bolt, pump)
+	bool m_Auto = true;           // the weapon has a full-auto / burst mode (only then a burst is fast)
 
 	// a friend keeps standing on the line of fire: 3-5 m to the side
 	protected void StepAside()
@@ -2944,11 +2950,11 @@ class BotBrain : Managed
 		m_FireIn -= dt;
 		if (m_FireIn > 0)
 			return;
-		if (m_MagLeft < 0)
-			m_MagLeft = MagSize(wpn);
+		if (m_MagWeapon != wpn)
+			CountWeapon(wpn);
 		if (m_MagLeft <= 0)
 		{
-			m_ReloadIn = Math.RandomFloat(2.5, 4);
+			StartReload();
 			return;
 		}
 		if (m_Suppressing && !m_Sees)
@@ -2981,34 +2987,101 @@ class BotBrain : Managed
 		m_FriendInWay = 0;
 		m_MagLeft--;
 		NewOffset();
+		if (m_MagLeft <= 0)
+		{
+			// the last round is out: reloading now (a double barrel after its two shots)
+			m_BurstLeft = 0;
+			StartReload();
+			return;
+		}
+
+		// how fast the next shot can come: a double barrel / bolt / pump has to be worked between shots
+		float cycle = 0;
+		if (m_Loose && m_Capacity <= 2)
+			cycle = Math.RandomFloat(0.35, 0.7);     // the second barrel
+		else if (m_Loose)
+			cycle = Math.RandomFloat(0.9, 1.5);      // the bolt / the pump
+		else if (!m_Auto)
+			cycle = Math.RandomFloat(0.25, 0.45);    // semi-auto: trigger pull after trigger pull
 
 		if (m_Role == BotsRoleId.SNIPER)
 		{
-			m_FireIn = Math.RandomFloat(2.5, 4.5);
+			m_FireIn = Math.Max(cycle, Math.RandomFloat(2.5, 4.5));
 			return;
 		}
-		if (m_Role == BotsRoleId.HEAVY)
+		if (m_Role == BotsRoleId.HEAVY || m_Loose)
 		{
-			m_FireIn = Math.RandomFloat(0.4, 0.8);   // a shotgun: shot after shot, no bursts
+			m_FireIn = Math.Max(cycle, Math.RandomFloat(0.4, 0.8));   // shot after shot, no bursts
+			m_BurstLeft = 0;
 			return;
 		}
 		if (m_BurstLeft <= 0)
 			m_BurstLeft = Math.RandomIntInclusive(2, 5);
 		m_BurstLeft--;
 		if (m_BurstLeft > 0)
-			m_FireIn = 0.12;
+			m_FireIn = Math.Max(cycle, 0.12);
 		else
-			m_FireIn = Math.RandomFloat(0.8, 1.8);
+			m_FireIn = Math.Max(cycle, Math.RandomFloat(0.8, 1.8));
 	}
 
+	// a new weapon in the hands: how many rounds it holds, how it is loaded and fired; it starts full
+	protected void CountWeapon(Weapon_Base wpn)
+	{
+		m_MagWeapon = wpn;
+		m_Capacity = MagSize(wpn);
+		m_MagLeft = m_Capacity;
+		string modes = "";
+		array<string> modeList = new array<string>();
+		GetGame().ConfigGetTextArray("CfgWeapons " + wpn.GetType() + " modes", modeList);
+		foreach (string md : modeList)
+			modes += md + " ";
+		modes.ToLower();
+		m_Auto = modes.Contains("fullauto") || modes.Contains("burst");
+	}
+
+	// the rounds of a full gun. A detachable magazine: its size. None (a double barrel, a bolt-action, a pump):
+	// one round in every chamber plus the inner magazine of each barrel, so a double barrel holds 2
 	protected int MagSize(Weapon_Base wpn)
 	{
+		m_Loose = false;
 		Magazine mag = wpn.GetMagazine(wpn.GetCurrentMuzzle());
 		if (mag && mag.GetAmmoMax() > 0)
 			return mag.GetAmmoMax();
+		array<string> mags = new array<string>();
+		GetGame().ConfigGetTextArray("CfgWeapons " + wpn.GetType() + " magazines", mags);
+		if (mags.Count() == 0)
+		{
+			m_Loose = true;
+			int total = 0;
+			int muzzles = Math.Max(1, wpn.GetMuzzleCount());
+			for (int m = 0; m < muzzles; m++)
+				total += 1 + Math.Max(0, wpn.GetInternalMagazineMaxCartridgeCount(m));
+			return total;
+		}
+		// takes magazines but none went in: the size of the magazine written in the role
+		if (m_Ammo != "")
+		{
+			int count = GetGame().ConfigGetInt("CfgMagazines " + m_Ammo + " count");
+			if (count > 0)
+				return count;
+		}
 		if (m_Role == BotsRoleId.SNIPER)
 			return 10;
 		return 30;
+	}
+
+	// a magazine is swapped in a few seconds; loose rounds go in one by one (two shells of a double barrel
+	// take about as long as a magazine, the five rounds of a bolt-action longer)
+	protected void StartReload()
+	{
+		if (m_ReloadIn >= 0)
+			return;
+		if (!m_Loose)
+			m_ReloadIn = Math.RandomFloat(2.5, 4);
+		else if (m_Capacity <= 2)
+			m_ReloadIn = Math.RandomFloat(2.8, 3.8);
+		else
+			m_ReloadIn = 1.2 + m_Capacity * Math.RandomFloat(0.45, 0.6);
 	}
 
 	// the cartridge (CfgAmmo) of the weapon: its damage is what the bullet does
@@ -3292,7 +3365,8 @@ class BotBrain : Managed
 		return "no";
 	}
 
-	// they never run dry: an empty gun is filled again after a short pause (like a reload)
+	// they never run dry: an empty gun is filled again after the reload time (it goes on also while the bot
+	// moves or is not shooting)
 	protected void Reload(float dt)
 	{
 		if (m_ReloadIn < 0)
@@ -3304,6 +3378,7 @@ class BotBrain : Managed
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn)
 			return;
-		m_MagLeft = MagSize(wpn);
+		CountWeapon(wpn);
 	}
+
 };
