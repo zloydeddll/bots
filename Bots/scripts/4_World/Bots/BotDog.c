@@ -249,6 +249,8 @@ class BotDog : Managed
 		}
 		if (!want && m_OwnTarget && m_OwnTarget.IsAlive())
 			want = m_OwnTarget;
+		if (want && BotBrain.Invisible(want))
+			want = null;                 // an admin in VPP invisibility
 		if (want)
 		{
 			float fromHome = BotsUtil.Dist2D(want.GetPosition(), m_Home);
@@ -358,6 +360,9 @@ class BotDog : Managed
 			return;
 		if (!other && !pb.GetIdentity())
 			return;
+		if (BotBrain.Invisible(pb))
+			return;
+
 		if (!other)
 			BotBrain.EndPeace(pb);   // hurt the dog with a hand up: no peace any more
 		if (!other && BotBrain.KpkFriendOf(pb, m_Faction))

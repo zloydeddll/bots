@@ -688,6 +688,8 @@ class BotBrain : Managed
 				return other.m_Faction != m_Faction;
 			if (!pb.GetIdentity())
 				return false;            // quest givers and other characters without a player
+			if (Invisible(pb))
+				return false;            // an admin in VPP invisibility: not seen, not heard, not shot
 			if (pb.IsUnconscious())
 				return false;
 			if (KpkFriend(pb))
@@ -696,7 +698,15 @@ class BotBrain : Managed
 		return true;
 	}
 
+	// VPPAdminTools invisibility (the admin's «Invisible»): the bots and their dogs do not notice him at all
+	static bool Invisible(EntityAI t)
+	{
+		PlayerBase pb = PlayerBase.Cast(t);
+		return pb && pb.GetIdentity() && pb.InvisibilityStatus();
+	}
+
 	// the KPK mod (if it is on the server): military bots spare the members of the military group (ОКСОП)
+
 	// and the scientists, Monolith bots the members of Monolith (the group ids from the KPK settings)
 	static ref map<string, int> s_Traitors;      // faction:steamId -> until (ms of game time)
 	static const int TRAITOR_MS = 600000;        // 10 minutes
