@@ -1,6 +1,8 @@
 // A text field whose text never runs out of its box: the engine's edit box does not scroll its text, so
 // its own text is hidden and the text is drawn over it, broken into lines that fit.
-// The cursor is a thin bar drawn at the letter it stands before (arrows, Home, End move it);
+// The cursor is a bar «|» put into the shown text itself, before the letter it stands at (arrows, Home, End
+// move it): it was a separate bar placed by the measured width of the text, and the measuring was off by a
+// little for every letter, so the more was typed the farther the bar flew from the text;
 // the mouse wheel over the box scrolls the lines. A static box only shows a text (labels, hints).
 class BotsTextBox: Managed
 {
@@ -260,7 +262,14 @@ class BotsTextBox: Managed
 		{
 			if (i > m_Scroll)
 				shown += "\n";
-			shown += m_Lines[i];
+			string line = m_Lines[i];
+			if (focused && i == caretLine)
+			{
+				int lineLen = line.LengthUtf8();
+				int col = Math.Clamp(caretCol, 0, lineLen);
+				line = line.SubstringUtf8(0, col) + "|" + line.SubstringUtf8(col, lineLen - col);
+			}
+			shown += line;
 		}
 		if (last < m_Lines.Count())
 			shown += " ...";
@@ -269,7 +278,7 @@ class BotsTextBox: Managed
 			m_Shown = shown;
 			m_View.SetText(shown);
 		}
-		PlaceCaret(focused, caretLine, caretCol, sh);
+		ShowCaret(false);               // the old separate bar stays hidden: the cursor is in the text
 	}
 
 	protected void ShowCaret(bool show)
@@ -289,47 +298,6 @@ class BotsTextBox: Managed
 		}
 	}
 
-	// the bar before the letter the cursor stands at; it blinks
-	protected void PlaceCaret(bool focused, int caretLine, int caretCol, int sh)
-	{
-		if (!s_Caret)
-			return;
-		int row = caretLine - m_Scroll;
-		bool blinkOn = (GetGame().GetTime() / 530) % 2 == 0;
-		if (!focused || row < 0 || row >= m_Visible || !blinkOn)
-		{
-			ShowCaret(false);
-			return;
-		}
-		float lineH = 19.0 * sh / 1080.0;
-		float before = 0;
-		if (s_Measure && caretLine >= 0 && caretLine < m_Lines.Count() && caretCol > 0)
-		{
-			string part = m_Lines[caretLine].SubstringUtf8(0, caretCol);
-			// trailing spaces are not measured: a dot stands for each
-			string measured = part;
-			measured.Replace(" ", ".");
-			s_Measure.SetText(measured);
-			int tw;
-			int th;
-			s_Measure.GetTextSize(tw, th);
-			before = tw;
-			if (tw <= 0)
-				before = caretCol * 8.6 * sh / 1080.0;
-		}
-		// the bar lives in the window: its position is relative to its parent
-		float px = 0;
-		float py = 0;
-		Widget parent = s_Caret.GetParent();
-		if (parent)
-			parent.GetScreenPos(px, py);
-		float vx;
-		float vy;
-		m_View.GetScreenPos(vx, vy);
-		s_Caret.SetPos(vx - px + before, vy - py + row * lineH + 1);
-		s_Caret.SetSize(2, lineH - 2);
-		ShowCaret(true);
-	}
 
 	// where the cursor stands after the text changed: right after the part that differs
 	static int CaretAfterEdit(string before, string after)
