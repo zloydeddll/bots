@@ -7,6 +7,12 @@ class BotsClient
 	static int s_SelectCamp;
 	static string s_Msg;
 	static int s_MsgVersion;
+	// «как я»: the admin's own loadout, as the four fields of a role
+	static string s_MeWeapon;
+	static string s_MeAtts;
+	static string s_MeAmmo;
+	static string s_MeGear;
+	static int s_MeVersion;
 
 	// a bot fired (it shoots on the server by its own bullet ray): the shot of its weapon and the muzzle flash
 	static int s_ShotReports;
@@ -228,8 +234,24 @@ class BotsClient
 			s_Version++;
 			return;
 		}
+		if (op == BotsMsg.LOADOUT)
+		{
+			string w;
+			string a;
+			string m;
+			string g;
+			if (!BotsUtil.ReadText(ctx, w) || !BotsUtil.ReadText(ctx, a) || !BotsUtil.ReadText(ctx, m) || !BotsUtil.ReadText(ctx, g))
+				return;
+			s_MeWeapon = w;
+			s_MeAtts = a;
+			s_MeAmmo = m;
+			s_MeGear = g;
+			s_MeVersion++;
+			return;
+		}
 		if (op == BotsMsg.MSG)
 		{
+
 			string text;
 			if (!ctx.Read(text))
 				return;

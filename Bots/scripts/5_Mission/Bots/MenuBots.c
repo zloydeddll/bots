@@ -76,6 +76,9 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdAccuracy;
 	protected ButtonWidget m_BtnSaveGear;
 	protected ButtonWidget m_BtnGearReset;
+	protected ButtonWidget m_BtnLikeMe;
+	protected int m_MeVer = -1;
+	protected bool m_WantMe;
 	protected ButtonWidget m_BtnNewFaction;
 	protected ButtonWidget m_BtnDelFaction;
 	protected EditBoxWidget m_EdFacName;
@@ -365,6 +368,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdAccuracy = null;
 		m_BtnSaveGear = null;
 		m_BtnGearReset = null;
+		m_BtnLikeMe = null;
 		m_BtnNewFaction = null;
 		m_BtnDelFaction = null;
 		m_EdFacName = null;
@@ -462,10 +466,12 @@ class MenuBots extends AdminHudSubMenu
 		MkLabel(true, "Меткость, %", 0.34, 0.68, 0.14, 0.05);
 		m_EdAccuracy = MkEdit(0.48, 0.68, 0.12, 0.05);
 		m_BtnSaveGear = MkButton(true, "Сохранить фракцию", 0.0, 0.75, 0.4, 0.06);
-		m_BtnGearReset = MkButton(true, "Отменить правки", 0.42, 0.75, 0.3, 0.06);
+		m_BtnGearReset = MkButton(true, "Отменить правки", 0.42, 0.75, 0.28, 0.06);
+		m_BtnLikeMe = MkButton(true, "Одеть «как я»", 0.72, 0.75, 0.28, 0.06);
 		MultilineTextWidget hint = MkText(0.0, 0.82, 1.0, 0.17);
 		if (hint)
-			hint.SetText("«Не трогают гп КПК» — группировки КПК (id или название через запятую), по игрокам которых боты не стреляют, например: oksop, nii. Мобы — заражённые и мутанты. Классы через запятую, «A|B|C» — один из них случайно. Патроны у ботов не кончаются. Сохранение обновляет все лагеря фракции.");
+			hint.SetText("Кнопка «Одеть как я» — оружие
+, обвес, магазин и вся одежда с вещами берутся с вас в выбранную роль. «Не трогают гп КПК» — группировки КПК (id или название через запятую), например: oksop, nii. Классы через запятую, «A|B|C» — один из них случайно. Патроны не кончаются, но перезаряжаются по ёмкости оружия. Сохранение обновляет все лагеря фракции.");
 	}
 
 	protected void BuildCommon()
@@ -747,8 +753,34 @@ class MenuBots extends AdminHudSubMenu
 		FillGear();
 	}
 
+	// «как я»: what the admin wears and holds goes into the open role (saved with «Сохранить фракцию»)
+	protected void ApplyLikeMe()
+	{
+		m_WantMe = false;
+		if (!m_FacDraft || m_Built != TAB_GEAR)
+			return;
+		BotsRole r = m_FacDraft.Role(m_GearRole);
+		if (!r)
+			return;
+		if (BotsClient.s_MeWeapon == "" && BotsClient.s_MeGear == "")
+		{
+			OnMsg("На вас нет ни оружия, ни одежды");
+			return;
+		}
+		if (BotsClient.s_MeWeapon != "")
+		{
+			r.Weapon = BotsClient.s_MeWeapon;
+			r.Attachments = BotsClient.s_MeAtts;
+			r.Ammo = BotsClient.s_MeAmmo;
+		}
+		r.Gear = BotsClient.s_MeGear;
+		FillGear();
+		OnMsg("«" + BotsDefaults.RoleName(m_GearRole) + "» одет как вы: проверьте и нажмите «Сохранить фракцию»");
+	}
+
 	protected void FillCommon()
 	{
+
 		if (!m_EdSpawnDist || !Cfg())
 			return;
 		BotsGlobal g = Cfg().Global;
@@ -857,6 +889,12 @@ class MenuBots extends AdminHudSubMenu
 			}
 		}
 
+		if (m_MeVer != BotsClient.s_MeVersion)
+		{
+			m_MeVer = BotsClient.s_MeVersion;
+			if (m_WantMe)
+				ApplyLikeMe();
+		}
 		if (m_MsgVer != BotsClient.s_MsgVersion)
 		{
 			m_MsgVer = BotsClient.s_MsgVersion;
@@ -1035,6 +1073,14 @@ class MenuBots extends AdminHudSubMenu
 		if (w == m_BtnRole0) { PickRole(0); return true; }
 		if (w == m_BtnRole1) { PickRole(1); return true; }
 		if (w == m_BtnRole2) { PickRole(2); return true; }
+		if (w == m_BtnLikeMe)
+		{
+			StoreRole();
+			m_WantMe = true;
+			BotsClient.Send(BotsMsg.COPY_ME);
+			OnMsg("Беру ваше снаряжение...");
+			return true;
+		}
 		if (w == m_BtnGearReset)
 		{
 			MakeDraft();

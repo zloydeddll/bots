@@ -15,9 +15,12 @@ class BotsMsg
 	static const int SAVE_GLOBAL = 7;    // json of BotsGlobal
 	static const int NEW_FACTION = 8;    // a new faction, a copy of the loadouts of faction I1
 	static const int DELETE_FACTION = 9; // faction id (not while a camp uses it)
+	static const int COPY_ME = 10;       // «как я»: send me what I wear and hold, written as a role's loadout
 	// server -> client
 	static const int DATA = 20;          // the settings (json in chunks)
 	static const int MSG = 21;           // a line for the status of the window
+	static const int LOADOUT = 22;       // the admin's own loadout: weapon, attachments, magazine, gear (texts)
+
 };
 
 // the two factions a new file starts with (more are made in the VPP window)

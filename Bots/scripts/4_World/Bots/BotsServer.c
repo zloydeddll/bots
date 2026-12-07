@@ -595,6 +595,11 @@ class BotsServer
 			SendData(p);
 			return;
 		}
+		if (op == BotsMsg.COPY_ME)
+		{
+			SendLoadout(p);
+			return;
+		}
 		if (op == BotsMsg.SAVE_CAMP)
 		{
 			string campJson;
@@ -851,7 +856,122 @@ class BotsServer
 		st.Active = false;
 	}
 
+	// ---------------------------------------------------------------- «как я»: the admin's loadout for a role
+
+	protected void SendLoadout(PlayerBase p)
+	{
+		if (!p)
+			return;
+		// the weapon: in the hands, else the first one on the shoulder / back
+		Weapon_Base wpn = Weapon_Base.Cast(p.GetHumanInventory().GetEntityInHands());
+		array<EntityAI> worn = new array<EntityAI>();
+		int n = p.GetInventory().AttachmentCount();
+		for (int i = 0; i < n; i++)
+		{
+			EntityAI att = p.GetInventory().GetAttachmentFromIndex(i);
+			if (!att)
+				continue;
+			if (!wpn && Weapon_Base.Cast(att))
+			{
+				wpn = Weapon_Base.Cast(att);
+				continue;
+			}
+			worn.Insert(att);
+		}
+		// gear: the clothes first, then what is on them (pouches, a visor...), then what is inside
+		array<string> clothes = new array<string>();
+		array<string> inner = new array<string>();
+		foreach (EntityAI w : worn)
+		{
+			clothes.Insert(w.GetType());
+			AddInner(w, inner);
+		}
+		foreach (string it : inner)
+		{
+			if (clothes.Count() >= 60)
+				break;
+			clothes.Insert(it);
+		}
+		string weapon = "";
+		string atts = "";
+		string ammo = "";
+		if (wpn)
+		{
+			weapon = wpn.GetType();
+			int mi = wpn.GetCurrentMuzzle();
+			int wn = wpn.GetInventory().AttachmentCount();
+			for (int k = 0; k < wn; k++)
+			{
+				EntityAI wa = wpn.GetInventory().GetAttachmentFromIndex(k);
+				if (!wa)
+					continue;
+				if (Magazine.Cast(wa))
+				{
+					ammo = wa.GetType();
+					continue;
+				}
+				if (atts != "")
+					atts += ", ";
+				atts += wa.GetType();
+			}
+			Magazine mag = wpn.GetMagazine(mi);
+			if (mag)
+				ammo = mag.GetType();
+			if (ammo == "" && !wpn.IsChamberEmpty(mi))
+			{
+				// a double barrel / bolt-action: the round in the chamber, as the box of rounds it comes from
+				string bullet = wpn.GetChamberAmmoTypeName(mi);
+				if (bullet != "")
+					ammo = GetGame().ConfigGetTextOut("CfgAmmo " + bullet + " spawnPileType");
+			}
+		}
+		string gear = "";
+		foreach (string c : clothes)
+		{
+			if (gear != "")
+				gear += ", ";
+			gear += c;
+		}
+		ScriptRPC rpc = new ScriptRPC();
+		rpc.Write(BotsMsg.LOADOUT);
+		BotsUtil.WriteText(rpc, weapon);
+		BotsUtil.WriteText(rpc, atts);
+		BotsUtil.WriteText(rpc, ammo);
+		BotsUtil.WriteText(rpc, gear);
+		rpc.Send(p, BOTS_RPC, true, p.GetIdentity());
+	}
+
+	// the attachments and the cargo of a worn item (one level deeper too: the things in a pouch of a vest)
+	protected void AddInner(EntityAI item, array<string> into, int depth = 0)
+	{
+		if (!item || depth > 1)
+			return;
+		GameInventory inv = item.GetInventory();
+		if (!inv)
+			return;
+		int an = inv.AttachmentCount();
+		for (int i = 0; i < an; i++)
+		{
+			EntityAI a = inv.GetAttachmentFromIndex(i);
+			if (!a)
+				continue;
+			into.Insert(a.GetType());
+			AddInner(a, into, depth + 1);
+		}
+		CargoBase cargo = inv.GetCargo();
+		if (!cargo)
+			return;
+		int cn = cargo.GetItemCount();
+		for (int c = 0; c < cn; c++)
+		{
+			EntityAI ci = cargo.GetItem(c);
+			if (ci)
+				into.Insert(ci.GetType());
+		}
+	}
+
 	protected void SendData(PlayerBase p, int selectCamp = 0)
+
 	{
 		string json;
 		JsonSerializer js = new JsonSerializer();
