@@ -184,6 +184,7 @@ class BotBrain : Managed
 
 		float speed = 0;
 		bool raise = false;
+		m_AtStep = false;
 		vector pos = m_Bot.GetPosition();
 		float wantYaw = m_Bot.GetOrientation()[0];
 		bool turn = false;
@@ -530,6 +531,10 @@ class BotBrain : Managed
 				m_WpSlope = Math.Clamp(toWp[1] / flatWp, -1.2, 1.2);   // stairs, a ramp: up or down
 				wantYaw = KeepApart(pos, toWp.VectorToAngles()[0], dt);
 				turn = true;
+				// on the way up, at the foot of a step to climb: against it, no walking round it
+				m_AtStep = m_NavUp && toWp[1] > 0.8 && BotsUtil.Dist2D(pos, wp) < 2.0;
+				if (m_AtStep)
+					wantYaw = toWp.VectorToAngles()[0];
 				// a wall / fence right ahead: walk round it
 				m_FeelIn -= dt;
 				if (m_FeelIn <= 0)
@@ -542,6 +547,8 @@ class BotBrain : Managed
 						else if (m_Above && m_State == BotBrainState.COMBAT && m_ClimbWait <= 0 && TryClimb(m_Bot.GetOrientation()[0]))
 							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
 						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
+						else if (m_AtStep)
+							m_AvoidFor = 0;                  // a step to climb: stays at it, the test again soon
 						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
 							StartAvoid(wantYaw);
 					}
@@ -1871,7 +1878,10 @@ class BotBrain : Managed
 		{
 			wp = m_Path[m_PathIdx];
 			float wpDy = wp[1] - pos[1];
-			if (BotsUtil.Dist2D(pos, wp) > 1.0 || wpDy > 2.0)
+			float upMax = 2.0;
+			if (m_NavUp)
+				upMax = 0.8;                     // on the way up: a step higher than that is climbed first
+			if (BotsUtil.Dist2D(pos, wp) > 1.0 || wpDy > upMax)
 				return true;                     // (right under a point up on a floor: not there yet)
 			m_PathIdx++;
 		}
@@ -3086,6 +3096,7 @@ class BotBrain : Managed
 
 	int m_ClimbTests;
 	string m_ClimbLast = "-";
+	bool m_AtStep;
 
 	// what the last climb test said (in the diag line; printed while the enemy is up high)
 	protected void ClimbNote(string text)
@@ -3350,10 +3361,12 @@ class BotBrain : Managed
 				float x = start[0] + nx;
 				float z = start[2] + nz;
 				float fy;
-				if (!FloorAt(x, z, cur[1] + 1.0, cur[1] - 1.1, fy))
+				// a step down of up to 2.5 m counts too: the bot climbs it back up, as a player does
+				// (onto a lower deck / beam first, then on up to the platform)
+				if (!FloorAt(x, z, cur[1] + 1.0, cur[1] - 2.5, fy))
 					continue;
 				float rise = fy - cur[1];
-				if (Math.AbsFloat(rise) > 0.9)
+				if (rise > 0.9)
 					continue;
 				vector feet = Vector(x, fy + 0.1, z);
 				if (SolidRay(feet, Vector(0, 1, 0), 1.6))
@@ -3967,6 +3980,8 @@ class BotBrain : Managed
 	protected void CheckStuck(float dt, float speed, float yaw)
 	{
 		TickWait(dt);
+		if (m_AtStep)
+			return;                              // pressing against a step to climb (the way up gives up by itself)
 		m_StuckCheckIn -= dt;
 		if (m_StuckCheckIn > 0)
 			return;
