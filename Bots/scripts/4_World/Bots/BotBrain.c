@@ -214,7 +214,7 @@ class BotBrain : Managed
 				if (m_Rush)
 					speed = 3;     // under fire in the open: sprint to the cover
 			}
-			else if (m_NavUp && !m_Sees)
+			else if (m_NavUp && (!m_Sees || m_Role == BotsRoleId.HEAVY))
 			{
 				// the enemy up high and the navmesh knows a way up there (stairs, a ramp, a plank):
 				// along it, running
@@ -539,6 +539,9 @@ class BotBrain : Managed
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
+						else if (m_Above && m_State == BotBrainState.COMBAT && m_ClimbWait <= 0 && TryClimb(wantYaw))
+							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
+						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
 						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
 							StartAvoid(wantYaw);
 					}
@@ -660,6 +663,7 @@ class BotBrain : Managed
 		line += " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn + " rounds " + m_MagLeft + "/" + m_Capacity;
 		line += " above=" + B(m_Above) + " ladder " + m_LadderIdx + " low " + m_LowStance;
 		line += " navUp=" + B(m_NavUp) + " probe=" + B(m_Probe) + " climb=" + B(m_ClimbPlan);
+		line += " path " + m_PathIdx + "/" + m_Path.Count() + " climbTests " + m_ClimbTests + " last " + m_ClimbLast;
 		Print(line);
 	}
 
@@ -3036,18 +3040,29 @@ class BotBrain : Managed
 		if (m_ClimbWait > 0)
 			return false;
 		m_ClimbWait = 2;
+		m_ClimbTests++;
 		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE || m_Bot.IsSwimming())
+		{
+			ClimbNote("not walking (cmd " + m_Bot.GetCurrentCommandID() + " swim " + B(m_Bot.IsSwimming()) + ")");
 			return false;
+		}
 		// only facing the obstacle (the test looks straight ahead)
-		if (Math.AbsFloat(BotsUtil.AngleDiff(yaw, m_Bot.GetOrientation()[0])) > 30)
+		float off = BotsUtil.AngleDiff(yaw, m_Bot.GetOrientation()[0]);
+		if (Math.AbsFloat(off) > 30)
+		{
+			ClimbNote("not facing it (" + Math.Round(off) + " deg)");
 			return false;
+		}
 		SHumanCommandClimbSettings hcls = m_Bot.GetDayZPlayerType().CommandClimbSettingsW();
 		hcls.m_fFwMaxDistance = 2.0;
 		hcls.m_fBackwardsCheckDist = 0;
 		SHumanCommandClimbResult climbRes = new SHumanCommandClimbResult();
 		HumanCommandClimb.DoPerformClimbTest(m_Bot, climbRes, 0);
 		if (!climbRes.m_bIsClimb && !climbRes.m_bIsClimbOver)
+		{
+			ClimbNote("game test: nothing to climb ahead (h " + climbRes.m_fClimbHeight + ")");
 			return false;
+		}
 		int climbType = -1;
 		if (climbRes.m_fClimbHeight < 1.1)
 			climbType = 0;
@@ -3056,7 +3071,11 @@ class BotBrain : Managed
 		else if (climbRes.m_fClimbHeight < 2.75)
 			climbType = 2;
 		if (climbType < 0)
+		{
+			ClimbNote("too high (" + climbRes.m_fClimbHeight + " m)");
 			return false;
+		}
+		ClimbNote("CLIMB type " + climbType + " h " + climbRes.m_fClimbHeight);
 		m_Bot.StartCommand_Climb(climbRes, climbType);
 		m_Bot.StopHandEvent();
 		m_StanceIdx = -1;
@@ -3064,6 +3083,17 @@ class BotBrain : Managed
 	}
 
 	float m_WpSlope;
+
+	int m_ClimbTests;
+	string m_ClimbLast = "-";
+
+	// what the last climb test said (in the diag line; printed while the enemy is up high)
+	protected void ClimbNote(string text)
+	{
+		m_ClimbLast = text;
+		if (m_Above)
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + " climb test " + m_ClimbTests + " at " + m_Bot.GetPosition() + ": " + text);
+	}
 
 	protected bool Blocked(float yaw)
 	{
@@ -3241,6 +3271,106 @@ class BotBrain : Managed
 		return true;
 	}
 
+	// no navmesh up there (planks, a ramp, stairs of a self-built platform): the floor round him felt
+	// with rays, cell by cell (1 m), along every surface a man can walk (at most 0.75 m up / down a step,
+	// no wall between), until one of them reaches the ground: that line of cells is the way up.
+	// One scan for all bots of a place, kept 30 s
+	static vector s_RampAt;
+	static int s_RampTime = -100000;
+	static ref array<vector> s_RampWay;
+
+	protected bool FindRampWayUp()
+	{
+		if (m_NavUpCool > 0)
+			return false;
+		vector tp = m_Target.GetPosition();
+		int now = GetGame().GetTime();
+		if (!s_RampWay || vector.Distance(tp, s_RampAt) > 3 || now - s_RampTime > 30000)
+		{
+			s_RampAt = tp;
+			s_RampTime = now;
+			s_RampWay = new array<vector>();
+			ScanRamp(tp, s_RampWay);
+		}
+		if (s_RampWay.Count() < 2)
+			return false;
+		vector foot = s_RampWay[0];
+		PlanPath(foot);
+		if (m_Path.Count() == 0)
+		{
+			m_Path.Insert(foot);
+			m_PathIdx = 0;
+		}
+		for (int i = 1; i < s_RampWay.Count(); i++)
+			m_Path.Insert(s_RampWay[i]);
+		m_PathGoal = tp;
+		m_ReplanIn = 3;
+		m_NavUpGoal = tp;
+		return true;
+	}
+
+	protected void ScanRamp(vector start, array<vector> way)
+	{
+		array<vector> cells = new array<vector>();
+		array<int> parent = new array<int>();
+		array<int> gx = new array<int>();
+		array<int> gz = new array<int>();
+		map<int, bool> seen = new map<int, bool>();
+		cells.Insert(start);
+		parent.Insert(-1);
+		gx.Insert(0);
+		gz.Insert(0);
+		seen.Set(50 * 200 + 50, true);
+		array<int> dx = {1, -1, 0, 0};
+		array<int> dz = {0, 0, 1, -1};
+		int head = 0;
+		while (head < cells.Count() && cells.Count() < 300)
+		{
+			vector cur = cells[head];
+			for (int n = 0; n < 4; n++)
+			{
+				int nx = gx[head] + dx[n];
+				int nz = gz[head] + dz[n];
+				if (nx < -25 || nx > 25 || nz < -25 || nz > 25)
+					continue;
+				int key = (nx + 50) * 200 + nz + 50;
+				if (seen.Contains(key))
+					continue;
+				seen.Set(key, true);
+				float x = start[0] + nx;
+				float z = start[2] + nz;
+				float fy;
+				if (!FloorAt(x, z, cur[1] + 0.9, cur[1] - 0.9, fy))
+					continue;
+				float rise = fy - cur[1];
+				if (Math.AbsFloat(rise) > 0.75)
+					continue;
+				vector stepDir = Vector(dx[n], 0, dz[n]);
+				vector chest = cur + Vector(0, 1.1, 0);
+				if (SolidRay(chest, stepDir, 1.0))
+					continue;                    // a wall / railing between
+				cells.Insert(Vector(x, fy, z));
+				parent.Insert(head);
+				gx.Insert(nx);
+				gz.Insert(nz);
+				float overGround = fy - GetGame().SurfaceY(x, z);
+				if (overGround > 0.35)
+					continue;
+				// down on the ground: the way from here up to him
+				int at = cells.Count() - 1;
+				while (at >= 0)
+				{
+					way.Insert(cells[at]);
+					at = parent[at];
+				}
+				Print("[Bots] way up found by rays: " + way.Count() + " steps, foot " + way[0] + ", to " + start);
+				return;
+			}
+			head++;
+		}
+		Print("[Bots] no walkable way up by rays round " + start + " (" + cells.Count() + " floor cells)");
+	}
+
 	// along the way up: a new path when he moved, given up when it does not get closer for 8 s
 	protected void NavUpStep(float dt, vector pos)
 	{
@@ -3266,7 +3396,7 @@ class BotBrain : Managed
 		if (m_ReplanIn <= 0 && (moved || m_Path.Count() == 0))
 		{
 			m_ReplanIn = 3;
-			if (FindNavWayUp())
+			if (FindNavWayUp() || FindRampWayUp())
 				m_NavUpBest = vector.Distance(pos, m_NavUpGoal);
 		}
 	}
@@ -3280,7 +3410,7 @@ class BotBrain : Managed
 		m_UpSearchIn = 4;
 		if (m_NavUp)
 			return;
-		if (FindNavWayUp())
+		if (FindNavWayUp() || FindRampWayUp())
 		{
 			m_NavUp = true;
 			m_NavUpStall = 0;
@@ -3292,7 +3422,7 @@ class BotBrain : Managed
 			if (!s_NavUpReported)
 			{
 				s_NavUpReported = true;
-				Print("[Bots] camp " + m_CampId + ": a walkable way up to the enemy found (navmesh)");
+				Print("[Bots] camp " + m_CampId + ": a walkable way up to the enemy found (" + m_Path.Count() + " points)");
 			}
 			return;
 		}
