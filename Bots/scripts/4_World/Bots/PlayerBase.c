@@ -69,6 +69,16 @@ modded class PlayerBase
 		super.EEHitBy(damageResult, damageType, source, component, dmgZone, ammo, modelPos, speedCoef);
 		if (m_BotsBrain && GetGame().IsServer() && IsAlive() && Bots_OwnDogHit(source, damageResult))
 			return;
+		if (m_BotsBrain && GetGame().IsServer() && IsAlive() && FireplaceBase.Cast(source))
+		{
+			// the camp fire: a bot sitting at it does not burn (and does not shoot at the fire)
+			if (damageResult)
+			{
+				AddHealth("", "Health", damageResult.GetDamage("", "Health"));
+				AddHealth("", "Blood", damageResult.GetDamage("", "Blood"));
+			}
+			return;
+		}
 		if (m_BotsBrain && GetGame().IsServer() && IsAlive())
 		{
 			// a tougher fighter (health over 100): part of the damage comes back at once

@@ -169,12 +169,8 @@ class BotBrain : Managed
 			LadderStep(dt, hic);
 			return;
 		}
-		if (m_LiftT >= 0)
-		{
-			LiftStep(dt, hic);
-			return;
-		}
 		m_UpSearchIn -= dt;
+		m_ProbeCool -= dt;
 		m_SinceSeen += dt;
 		m_ReplanIn -= dt;
 		m_UnderFire -= dt;
@@ -309,6 +305,33 @@ class BotBrain : Managed
 					PlanPath(m_LadderBottom);
 					if (m_Path.Count() == 0)
 						m_Path.Insert(m_LadderBottom);
+				}
+			}
+			else if (m_Probe && !m_Sees)
+			{
+				// round the foot of his platform, into its beams and ladders: where the game lets a player climb,
+				// the bot climbs too (the walk climbs whatever blocks the way, see Blocked / TryClimb below)
+				m_ProbeFor -= dt;
+				if (m_ProbeFor <= 0)
+				{
+					m_Probe = false;
+					m_ProbeCool = 30;
+				}
+				walking = true;
+				speed = 1;
+				float pa = m_ProbeIdx * Math.PI2 / 8;
+				vector pg = m_ProbeCenter + Vector(Math.Cos(pa) * 2.2, 0, Math.Sin(pa) * 2.2);
+				pg[1] = GetGame().SurfaceY(pg[0], pg[2]);
+				if (BotsUtil.Dist2D(pos, pg) < 1.0)
+				{
+					m_ProbeIdx = (m_ProbeIdx + 1) % 8;
+					m_Path.Clear();
+				}
+				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, pg) > 1)
+				{
+					PlanPath(pg);
+					if (m_Path.Count() == 0)
+						m_Path.Insert(pg);
 				}
 			}
 			else if (m_ChaseHold > 0 && !m_Sees && !m_Above)
@@ -684,6 +707,7 @@ class BotBrain : Managed
 				if (!m_Above)
 				{
 					ClearLadder();
+					m_Probe = false;
 					if (!m_ClimbForSniper)
 						m_ClimbPlan = false;
 				}
@@ -825,6 +849,8 @@ class BotBrain : Managed
 	{
 		if (!t || !t.IsAlive() || t == m_Bot)
 			return false;
+		if (!t.IsMan() && !DayZCreature.Cast(t))
+			return false;                // a fire, a barbed wire, a car...: nothing to shoot at
 		AnimalBase tDog = AnimalBase.Cast(t);
 		if (tDog && tDog.Bots_GetDog() && tDog.Bots_GetDog().m_Faction == m_Faction)
 			return false;                // our own camp's dog
@@ -1028,6 +1054,7 @@ class BotBrain : Managed
 	protected void DropTarget()
 	{
 		ClearLadder();
+		m_Probe = false;
 		m_Above = false;
 		m_ClimbPlan = false;
 		m_Tactic = BotTactic.NONE;
@@ -2969,6 +2996,12 @@ class BotBrain : Managed
 	int m_LadderTries;
 	Building m_LadderFailed;                  // a ladder that did not work: not again for this fight
 
+	bool m_Probe;                             // walking round the foot of his platform, climbing where possible
+	float m_ProbeFor;
+	float m_ProbeCool;
+	int m_ProbeIdx;
+	vector m_ProbeCenter;
+
 	protected void ClearLadder()
 	{
 		m_Ladder = null;
@@ -2997,6 +3030,21 @@ class BotBrain : Managed
 		if (FindEdge(m_Target.GetPosition(), top, foot))
 		{
 			StartClimbPlan(top, foot, false);
+			if (m_Tactic != BotTactic.HIDE)
+				m_Tactic = BotTactic.NONE;
+			return;
+		}
+		// no low edge: round the foot of the platform, climbing where the game allows (beams, a ladder)
+		if (m_Probe)
+			return;
+		if (m_ProbeCool <= 0 && m_Role != BotsRoleId.SNIPER)
+		{
+			m_Probe = true;
+			m_ProbeFor = 25;
+			m_ProbeIdx = Math.RandomInt(0, 8);
+			m_ProbeCenter = m_Target.GetPosition();
+			m_ChaseHold = 0;
+			m_Path.Clear();
 			if (m_Tactic != BotTactic.HIDE)
 				m_Tactic = BotTactic.NONE;
 			return;
@@ -3144,7 +3192,7 @@ class BotBrain : Managed
 			// the sniper keeps watch; the others sit round the fire
 			want = LIFE_FIRE;
 			float ang = m_Seat * Math.PI2 / 12;
-			spot = m_FirePos + Vector(Math.Cos(ang) * 2.3, 0, Math.Sin(ang) * 2.3);
+			spot = m_FirePos + Vector(Math.Cos(ang) * 2.8, 0, Math.Sin(ang) * 2.8);
 			spot[1] = GetGame().SurfaceY(spot[0], spot[2]);
 		}
 		if (want == m_Life && (want == LIFE_PATROL || BotsUtil.Dist2D(spot, m_LifeSpot) < 2))
@@ -3251,9 +3299,6 @@ class BotBrain : Managed
 	vector m_ClimbFoot;                       // on the ground below that edge
 	vector m_ClimbFailed;
 	float m_ClimbGoFor;
-	float m_LiftT = -1;                       // >= 0: being lifted up the edge (scripted climb)
-	float m_LiftDur;
-	vector m_LiftFrom;
 	bool m_Perched;                           // up on a high place (the sniper holds it longer)
 
 	// the edges found lately (one search serves the whole camp for a few seconds)
@@ -3350,8 +3395,8 @@ class BotBrain : Managed
 				if (!FloorAt(outer[0], outer[2], ty - 0.6, ty - 6, gy))
 					continue;
 				float h = ty - gy;
-				if (h < 1.0 || h > 5)
-					continue;
+				if (h < 0.8 || h > 2.7)
+					continue;            // the game's climb goes up to 2.75 m (no flying up higher)
 				t[1] = ty;
 				// nothing between the foot and the top at the top's level, and room to stand up there
 				if (SolidRay(Vector(outer[0], ty + 0.5, outer[2]), -dir, 1.0))
@@ -3374,48 +3419,22 @@ class BotBrain : Managed
 		}
 	}
 
-	// at the foot of the edge: the game's own climb when it is low enough, otherwise lifted up the edge
+	// at the foot of the edge: the game's own climb (vault / climb up), only where a player could do it too
 	protected void StartLift(float yaw)
 	{
 		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
 			return;
-		float h = m_ClimbTop[1] - m_Bot.GetPosition()[1];
-		if (h <= 2.6 && TryClimb(yaw))
+		if (m_ClimbWait > 0)
+			return;                          // the climb test runs every 2 s
+		if (TryClimb(yaw))
 		{
 			FinishClimb();
 			return;
 		}
-		m_LiftFrom = m_Bot.GetPosition();
-		m_LiftDur = Math.Clamp(h * 0.55, 1.0, 2.8);
-		m_LiftT = 0;
-	}
-
-	protected void LiftStep(float dt, HumanInputController hic)
-	{
-		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, false);
-		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, 0);
-		m_LiftT += dt;
-		float f = m_LiftT / m_LiftDur;
-		if (f >= 1)
-		{
-			m_Bot.SetPosition(m_ClimbTop + Vector(0, 0.05, 0));
-			m_LiftT = -1;
-			FinishClimb();
-			return;
-		}
-		// first up along the edge, then over it
-		vector p = m_LiftFrom;
-		if (f < 0.75)
-		{
-			p[1] = m_LiftFrom[1] + (m_ClimbTop[1] + 0.05 - m_LiftFrom[1]) * (f / 0.75);
-		}
-		else
-		{
-			float g = (f - 0.75) / 0.25;
-			p = m_LiftFrom + (m_ClimbTop - m_LiftFrom) * g;
-			p[1] = m_ClimbTop[1] + 0.05;
-		}
-		m_Bot.SetPosition(p);
+		// the game says no climb here (like a player could not): another edge
+		m_ClimbFailed = m_ClimbTop;
+		m_ClimbPlan = false;
+		m_UpSearchIn = 0;
 	}
 
 	protected void FinishClimb()

@@ -403,7 +403,10 @@ class BotsServer
 			vector pos;
 			if (!FireSpot(camp, pos))
 				return;              // no open, flat place near the camp: no fire tonight
-			fp = Fireplace.Cast(GetGame().CreateObjectEx("Fireplace", pos, ECE_PLACE_ON_SURFACE));
+			// a fire of this camp left from before (a restart, the old fire burnt out): that one, not a new one
+			fp = OldFire(pos);
+			if (!fp)
+				fp = Fireplace.Cast(GetGame().CreateObjectEx("Fireplace", pos, ECE_PLACE_ON_SURFACE | ECE_NOPERSISTENCY_WORLD));
 			if (!fp)
 				return;
 			fp.SetLifetime(3600);
@@ -418,6 +421,25 @@ class BotsServer
 			wood.SetQuantity(wood.GetQuantityMax());
 		fp.GetInventory().CreateAttachment("WoodenStick");
 		fp.StartFire(true);
+	}
+
+	// fireplaces on the fire's place (always the same place for a camp): the first is kept, the rest removed
+	protected Fireplace OldFire(vector pos)
+	{
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(pos, 2, objs, null);
+		Fireplace keep = null;
+		foreach (Object o : objs)
+		{
+			Fireplace f = Fireplace.Cast(o);
+			if (!f)
+				continue;
+			if (!keep)
+				keep = f;
+			else
+				GetGame().ObjectDelete(f);
+		}
+		return keep;
 	}
 
 	// the place for the fire: the camp's centre or the nearest place round it under the open sky (nothing
