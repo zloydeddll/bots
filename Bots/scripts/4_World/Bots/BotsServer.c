@@ -446,7 +446,8 @@ class BotsServer
 				if (Math.AbsFloat(p[1] - ground) > 0.4)
 					continue;        // on a floor / a platform, not on the ground
 				p[1] = ground;
-				if (GetGame().SurfaceGetNormal(p[0], p[2])[1] < 0.93)
+				vector normal = GetGame().SurfaceGetNormal(p[0], p[2]);
+				if (normal[1] < 0.93)
 					continue;        // a slope
 				if (!OpenSky(p))
 					continue;
