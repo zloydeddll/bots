@@ -169,6 +169,11 @@ class BotBrain : Managed
 			LadderStep(dt, hic);
 			return;
 		}
+		if (m_LiftT >= 0)
+		{
+			LiftStep(dt, hic);
+			return;
+		}
 		m_UpSearchIn -= dt;
 		m_SinceSeen += dt;
 		m_ReplanIn -= dt;
@@ -211,6 +216,34 @@ class BotBrain : Managed
 					speed = 2;
 				if (m_Rush)
 					speed = 3;     // under fire in the open: sprint to the cover
+			}
+			else if (m_ClimbPlan && (m_ClimbForSniper || !m_Sees))
+			{
+				// up onto the platform / roof: to the foot of its edge, then up
+				walking = true;              // (not standing: no aim pose, the climb needs the usual movement)
+				speed = 2;
+				m_ClimbGoFor += dt;
+				if (m_ClimbGoFor > 30)
+				{
+					m_ClimbFailed = m_ClimbTop;
+					m_ClimbPlan = false;     // could not get to it
+				}
+				else if (BotsUtil.Dist2D(pos, m_ClimbFoot) < 0.9)
+				{
+					speed = 0;
+					m_Path.Clear();
+					vector toEdge = m_ClimbTop - pos;
+					wantYaw = toEdge.VectorToAngles()[0];
+					turn = true;
+					if (Math.AbsFloat(BotsUtil.AngleDiff(wantYaw, m_Bot.GetOrientation()[0])) < 25)
+						StartLift(wantYaw);
+				}
+				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, m_ClimbFoot) > 1)
+				{
+					PlanPath(m_ClimbFoot);
+					if (m_Path.Count() == 0)
+						m_Path.Insert(m_ClimbFoot);
+				}
 			}
 			else if (m_Tactic == BotTactic.HIDE || (m_Tactic == BotTactic.COVER && !m_PeekUp))
 			{
@@ -614,9 +647,15 @@ class BotBrain : Managed
 				if (vis && m_Above && BotsUtil.Dist2D(m_Bot.GetPosition(), m_Target.GetPosition()) < above * 1.4)
 					m_Sees = false;
 				if (!m_Above)
+				{
 					ClearLadder();
+					if (!m_ClimbForSniper)
+						m_ClimbPlan = false;
+				}
 				else if (!m_Sees)
+				{
 					PlanWayUp();
+				}
 				float forgetMul = 1.6;
 				if (g)
 					forgetMul = g.ForgetDistance;
@@ -947,6 +986,7 @@ class BotBrain : Managed
 	{
 		ClearLadder();
 		m_Above = false;
+		m_ClimbPlan = false;
 		m_Tactic = BotTactic.NONE;
 		m_Target = null;
 		m_Sees = false;
@@ -1322,7 +1362,10 @@ class BotBrain : Managed
 				m_HoldBlind = 0;
 			else
 				m_HoldBlind += dt;
-			if (m_HoldBlind > 12)
+			float blindMax = 12;
+			if (m_Perched)
+				blindMax = 45;                // up on a high place: keeps it a good while
+			if (m_HoldBlind > blindMax)
 			{
 				m_Tactic = BotTactic.NONE;    // nothing to see from here: another position
 				m_TacticIn = 0;
@@ -1331,7 +1374,7 @@ class BotBrain : Managed
 		}
 
 		// NONE: look for a place now and then
-		if (m_TacticIn > 0)
+		if (m_TacticIn > 0 || m_ClimbPlan)
 			return;
 		vector place;
 		if (m_Role == BotsRoleId.SNIPER)
@@ -1339,6 +1382,15 @@ class BotBrain : Managed
 			m_TacticIn = 10;
 			if (foeDist < 15)
 				return;
+			// first a high place: a platform / roof near him with a view of the enemy
+			vector perchTop;
+			vector perchFoot;
+			if (!m_Perched && FindHighPerch(perchTop, perchFoot))
+			{
+				StartClimbPlan(perchTop, perchFoot, true);
+				return;
+			}
+			m_Perched = false;
 			if (FindSniperSpot(place))
 			{
 				if (BotsUtil.Dist2D(pos, place) > 4)
@@ -2883,13 +2935,23 @@ class BotBrain : Managed
 	// none: a place around him, a bit off, from where he can be seen (not right under him). Every 4 s at most
 	protected void PlanWayUp()
 	{
-		if (m_LadderIdx >= 0 || m_UpSearchIn > 0 || !m_Target)
+		if (m_LadderIdx >= 0 || m_ClimbPlan || m_UpSearchIn > 0 || !m_Target)
 			return;
 		m_UpSearchIn = 4;
 		if (FindLadder())
 		{
 			m_Path.Clear();
 			m_ChaseHold = 0;
+			if (m_Tactic != BotTactic.HIDE)
+				m_Tactic = BotTactic.NONE;
+			return;
+		}
+		// no real ladder: up over the edge of his platform (where a player climbs / jumps up too)
+		vector top;
+		vector foot;
+		if (FindEdge(m_Target.GetPosition(), top, foot))
+		{
+			StartClimbPlan(top, foot, false);
 			if (m_Tactic != BotTactic.HIDE)
 				m_Tactic = BotTactic.NONE;
 			return;
@@ -2999,6 +3061,220 @@ class BotBrain : Managed
 			m_Path.Clear();
 			m_ChaseHold = 0;
 		}
+	}
+
+	// ---- up over the edge of a platform / roof that has no real ladder
+
+	bool m_ClimbPlan;
+	bool m_ClimbForSniper;                    // a sniper going up to a high place on his own
+	vector m_ClimbTop;                        // on the platform, at its edge
+	vector m_ClimbFoot;                       // on the ground below that edge
+	vector m_ClimbFailed;
+	float m_ClimbGoFor;
+	float m_LiftT = -1;                       // >= 0: being lifted up the edge (scripted climb)
+	float m_LiftDur;
+	vector m_LiftFrom;
+	bool m_Perched;                           // up on a high place (the sniper holds it longer)
+
+	// the edges found lately (one search serves the whole camp for a few seconds)
+	static vector s_EdgeFor;
+	static float s_EdgeAt = -100;
+	static ref array<vector> s_EdgeTops;
+	static ref array<vector> s_EdgeFeet;
+
+	protected void StartClimbPlan(vector top, vector foot, bool sniper)
+	{
+		m_ClimbPlan = true;
+		m_ClimbForSniper = sniper;
+		m_ClimbTop = top;
+		m_ClimbFoot = foot;
+		m_ClimbGoFor = 0;
+		m_ChaseHold = 0;
+		m_Path.Clear();
+	}
+
+	// the floor (a platform, a roof, the ground) at x/z between two heights; ignores people and animals
+	protected bool FloorAt(float x, float z, float yTop, float yBottom, out float y)
+	{
+		vector from = Vector(x, yTop, z);
+		vector to = Vector(x, yBottom, z);
+		vector contact;
+		vector contactDir;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
+			return false;
+		for (int i = 0; i < hits.Count(); i++)
+		{
+			Object o = hits.Get(i);
+			if (o && (o.IsMan() || DayZCreature.Cast(o)))
+				return false;            // a person stands there (no floor reading): next place
+		}
+		y = contact[1];
+		return true;
+	}
+
+	// a place at the edge of the floor the point «at» is on: on the floor (top), with open ground 1 m out
+	// below it (foot), the drop 1-5 m, nothing (a railing, a wall) between, room to stand up there.
+	// The foot nearest to the bot that no mate is using
+	protected bool FindEdge(vector at, out vector top, out vector foot)
+	{
+		float now = GetGame().GetTickTime();
+		if (!s_EdgeTops || vector.Distance(s_EdgeFor, at) > 3 || now - s_EdgeAt > 6)
+		{
+			s_EdgeFor = at;
+			s_EdgeAt = now;
+			s_EdgeTops = new array<vector>();
+			s_EdgeFeet = new array<vector>();
+			ScanEdges(at);
+		}
+		vector me = m_Bot.GetPosition();
+		float best = 120;
+		bool found = false;
+		for (int i = 0; i < s_EdgeTops.Count(); i++)
+		{
+			vector t = s_EdgeTops[i];
+			vector f = s_EdgeFeet[i];
+			if (vector.Distance(t, m_ClimbFailed) < 1.5 || SpotTaken(f, 1.2))
+				continue;
+			float d = BotsUtil.Dist2D(me, f);
+			if (d >= best)
+				continue;
+			best = d;
+			top = t;
+			foot = f;
+			found = true;
+		}
+		return found;
+	}
+
+	protected void ScanEdges(vector at)
+	{
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		array<float> radii = {1.5, 3, 4.5, 6, 8};
+		foreach (float r : radii)
+		{
+			for (int k = 0; k < 12; k++)
+			{
+				float ang = k * Math.PI2 / 12;
+				vector dir = Vector(Math.Cos(ang), 0, Math.Sin(ang));
+				vector t = at + dir * r;
+				float ty;
+				if (!FloorAt(t[0], t[2], at[1] + 1.2, at[1] - 0.8, ty))
+					continue;            // no floor of his level here
+				vector outer = t + dir * 1.0;
+				float oy;
+				if (FloorAt(outer[0], outer[2], at[1] + 1.2, at[1] - 0.8, oy))
+					continue;            // still the platform
+				float gy;
+				if (!FloorAt(outer[0], outer[2], ty - 0.6, ty - 6, gy))
+					continue;
+				float h = ty - gy;
+				if (h < 1.0 || h > 5)
+					continue;
+				t[1] = ty;
+				// nothing between the foot and the top at the top's level, and room to stand up there
+				if (SolidRay(Vector(outer[0], ty + 0.5, outer[2]), -dir, 1.0))
+					continue;
+				if (SolidRay(t + Vector(0, 0.2, 0), Vector(0, 1, 0), 1.5))
+					continue;
+				vector f = Vector(outer[0], gy, outer[2]);
+				if (world)
+				{
+					vector onMesh;
+					if (!world.SampleNavmeshPosition(f, 1.5, s_Filter, onMesh))
+						continue;
+					f = onMesh;
+				}
+				s_EdgeTops.Insert(t);
+				s_EdgeFeet.Insert(f);
+				if (s_EdgeTops.Count() >= 12)
+					return;
+			}
+		}
+	}
+
+	// at the foot of the edge: the game's own climb when it is low enough, otherwise lifted up the edge
+	protected void StartLift(float yaw)
+	{
+		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
+			return;
+		float h = m_ClimbTop[1] - m_Bot.GetPosition()[1];
+		if (h <= 2.6 && TryClimb(yaw))
+		{
+			FinishClimb();
+			return;
+		}
+		m_LiftFrom = m_Bot.GetPosition();
+		m_LiftDur = Math.Clamp(h * 0.55, 1.0, 2.8);
+		m_LiftT = 0;
+	}
+
+	protected void LiftStep(float dt, HumanInputController hic)
+	{
+		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, false);
+		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, 0);
+		m_LiftT += dt;
+		float f = m_LiftT / m_LiftDur;
+		if (f >= 1)
+		{
+			m_Bot.SetPosition(m_ClimbTop + Vector(0, 0.05, 0));
+			m_LiftT = -1;
+			FinishClimb();
+			return;
+		}
+		// first up along the edge, then over it
+		vector p = m_LiftFrom;
+		if (f < 0.75)
+		{
+			p[1] = m_LiftFrom[1] + (m_ClimbTop[1] + 0.05 - m_LiftFrom[1]) * (f / 0.75);
+		}
+		else
+		{
+			float g = (f - 0.75) / 0.25;
+			p = m_LiftFrom + (m_ClimbTop - m_LiftFrom) * g;
+			p[1] = m_ClimbTop[1] + 0.05;
+		}
+		m_Bot.SetPosition(p);
+	}
+
+	protected void FinishClimb()
+	{
+		m_ClimbPlan = false;
+		m_Path.Clear();
+		m_ChaseHold = 0;
+		m_StanceIdx = -1;
+		if (m_ClimbForSniper)
+		{
+			m_Perched = true;
+			Arrive(BotTactic.HOLD);
+		}
+		m_ClimbForSniper = false;
+	}
+
+	// the sniper: a high place (a platform, a roof) near him from where the enemy can be seen. Points around,
+	// a ray from high above down: a floor 2.5 m or more over the ground is a high place, then its edge
+	protected bool FindHighPerch(out vector top, out vector foot)
+	{
+		vector me = m_Bot.GetPosition();
+		vector eye = FoeEye();
+		for (int t = 0; t < 10; t++)
+		{
+			float ang = Math.RandomFloat(0, Math.PI2);
+			float r = Math.RandomFloat(4, 35);
+			float x = me[0] + Math.Cos(ang) * r;
+			float z = me[2] + Math.Sin(ang) * r;
+			float ground = GetGame().SurfaceY(x, z);
+			float fy;
+			if (!FloorAt(x, z, ground + 14, ground + 2.5, fy))
+				continue;
+			vector floorPt = Vector(x, fy, z);
+			if (Blocks(eye, floorPt + Vector(0, 1.5, 0)))
+				continue;                // no view of the enemy from up there
+			if (FindEdge(floorPt, top, foot))
+				return true;
+		}
+		return false;
 	}
 
 	// around the enemy up high, 8 directions: a place on the navmesh a bit away from under him, from where
