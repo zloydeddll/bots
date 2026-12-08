@@ -172,7 +172,7 @@ class BotsClient
 			{
 				string lowCand = cand;
 				lowCand.ToLower();
-				if (lowCand.Contains(k) && (lowCand.Contains("bullet") || lowCand.Contains("impact")))
+				if (lowCand.Contains(k) && (lowCand.Contains("bullet") || lowCand.Contains("impact")) && SoundUsable(cand))
 				{
 					found = cand;
 					break;
@@ -184,6 +184,18 @@ class BotsClient
 		s_ImpactSounds.Set(surface, found);
 		Print("[Bots] hit sound for " + surface + ": " + found);
 		return found;
+	}
+
+	// the game can really make a sound of this set (built the way EffectSound does it: some sets in the
+	// config build no sound object, «m_SoundObject is null»). Once per set: the choice is cached per surface
+	protected static bool SoundUsable(string setName)
+	{
+		SoundParams sp = new SoundParams(setName);
+		if (!sp.IsValid())
+			return false;
+		SoundObjectBuilder sb = new SoundObjectBuilder(sp);
+		SoundObject so = sb.BuildSoundObject();
+		return so != null;
 	}
 
 	// the sound sets of a shot: the current fire mode first, then every mode, then the weapon itself

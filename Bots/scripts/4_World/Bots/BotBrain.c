@@ -310,7 +310,7 @@ class BotBrain : Managed
 				pitch = true;
 				m_Path.Clear();
 			}
-			else if (m_LadderIdx >= 0 && !m_Sees)
+			else if (m_LadderIdx >= 0 && (!m_Sees || m_TowerClimb))
 			{
 				// the enemy is up on a platform: to the foot of the ladder, then up
 				walking = true;              // (not standing still: no aim pose, the ladder needs the usual movement)
@@ -775,7 +775,8 @@ class BotBrain : Managed
 					m_Sees = false;
 				if (!m_Above)
 				{
-					ClearLadder();
+					if (!m_TowerClimb)
+						ClearLadder();
 					m_Probe = false;
 					m_NavUp = false;
 					if (!m_ClimbForSniper)
@@ -1131,6 +1132,9 @@ class BotBrain : Managed
 		m_NavUp = false;
 		m_Searching = false;
 		m_Flanking = false;
+		m_HighGround = false;
+		m_HouseHold = false;
+		m_Perched = false;
 		m_Above = false;
 		m_ClimbPlan = false;
 		m_Tactic = BotTactic.NONE;
@@ -1425,8 +1429,9 @@ class BotBrain : Managed
 			}
 		}
 		m_RushIn -= dt;
-		if (m_NavUp && m_Tactic == BotTactic.NONE)
-			return;                          // on the way up to him: no other position now
+		if ((m_NavUp || m_TowerClimb) && m_Tactic == BotTactic.NONE)
+			return;
+		m_HighIn -= dt;                          // on the way up to him: no other position now
 
 		if (m_Tactic == BotTactic.MOVE)
 		{
@@ -1521,10 +1526,14 @@ class BotBrain : Managed
 			float blindMax = 12;
 			if (m_Perched)
 				blindMax = 100000;            // up on a high place: stays there (no walking off the edge)
+			else if (m_HouseHold)
+				blindMax = 40;                // in a house: waits for him a while
 			if (m_HoldBlind > blindMax)
 			{
 				m_Tactic = BotTactic.NONE;    // nothing to see from here: another position
 				m_TacticIn = 0;
+				m_HouseHold = false;
+				m_HighGround = false;
 			}
 			return;
 		}
@@ -1541,6 +1550,12 @@ class BotBrain : Managed
 			// first a high place: a platform / roof near him with a view of the enemy
 			vector perchTop;
 			vector perchFoot;
+			if (!m_Perched && !m_HighGround && m_HighIn <= 0)
+			{
+				m_HighIn = 20;
+				if (TakeHighGround())
+					return;
+			}
 			if (!m_Perched && FindHighPerch(perchTop, perchFoot))
 			{
 				StartClimbPlan(perchTop, perchFoot, true);
@@ -1578,6 +1593,12 @@ class BotBrain : Managed
 				GoTo(place, BotTactic.HOLD);
 				return;
 			}
+		}
+		if (!m_HighGround && !m_Above && m_HighIn <= 0 && foeDist > 15 && foeDist < 120)
+		{
+			m_HighIn = Math.RandomFloat(25, 40);
+			if (Math.RandomFloat01() < 0.5 && HighGrounders() < 2 && TakeHighGround())
+				return;
 		}
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
@@ -2741,18 +2762,147 @@ class BotBrain : Managed
 			m_Path.Clear();
 		}
 		m_SearchFor -= dt;
-		if (m_SearchFor > 0 && m_Path.Count() > 0)
-			return;
+		if (m_SearchFor > 7 || (m_SearchFor > 0 && m_Path.Count() > 0))
+			return;                              // (a new point once a second at most)
 		m_SearchFor = 8;
 		AIWorld world = GetGame().GetWorld().GetAIWorld();
 		float a = Math.RandomFloat(0, Math.PI2);
 		float d = Math.RandomFloat(4, 12);
 		vector cand = m_LastSeenPos + Vector(Math.Cos(a) * d, 0, Math.Sin(a) * d);
 		cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+		if (world && UpOffMesh(world))
+		{
+			// up on a deck: a point of the deck itself (the navmesh would give the ground under it)
+			float deckY;
+			if (!FloorAtWide(cand[0], cand[2], pos[1] + 1.0, pos[1] - 1.0, deckY))
+				return;                          // no deck there: another point next time
+			cand[1] = deckY;
+			PlanPath(cand);
+			return;
+		}
 		vector onMesh;
 		if (world && world.SampleNavmeshPosition(cand, 3, s_Filter, onMesh))
 			cand = onMesh;
 		PlanPath(cand);
+	}
+
+	// ---------------------------------------------------------------- high ground: towers and houses
+
+	bool m_TowerClimb;                        // on the way up a tower's ladder (a position, not a way to him)
+	bool m_HighGround;                        // gone for a tower / a house (the sniper and two riflemen at most)
+	bool m_HouseHold;                         // holding a doorway / room of a house
+	float m_HighIn;
+
+	// a tower or a house near: the sniper always looks for one, riflemen now and then (two of the camp at most)
+	protected bool TakeHighGround()
+	{
+		if (FindTower())
+		{
+			m_TowerClimb = true;
+			m_HighGround = true;
+			m_Tactic = BotTactic.NONE;
+			m_Path.Clear();
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": up the tower " + m_Ladder.GetType() + " for a position");
+			return true;
+		}
+		vector spot;
+		if (FindHouseSpot(spot))
+		{
+			m_HighGround = true;
+			m_HouseHold = true;
+			GoTo(spot, BotTactic.HOLD);
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": into a house for a position, " + spot);
+			return true;
+		}
+		return false;
+	}
+
+	// a ladder at least 3 m high within 60 m, its top with a view of the enemy, nobody at its foot
+	protected bool FindTower()
+	{
+		vector me = m_Bot.GetPosition();
+		vector eye = FoeEye();
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(me, 60, objs, null);
+		float best = 1000000;
+		bool found = false;
+		foreach (Object o : objs)
+		{
+			Building b = Building.Cast(o);
+			if (!b || b == m_LadderFailed)
+				continue;
+			int n = b.GetLaddersCount();
+			for (int i = 0; i < n; i++)
+			{
+				vector top = LadderPoint(b, b.GetLadderPosTop(i));
+				vector bottom = LadderPoint(b, b.GetLadderPosBottom(i));
+				float tall = top[1] - bottom[1];
+				if (tall < 3 || bottom[1] > me[1] + 2)
+					continue;
+				vector topEye = top + Vector(0, 1.5, 0);
+				if (Blocks(topEye, eye))
+					continue;                    // no view of him from up there
+				if (MateNear(bottom, 3))
+					continue;
+				float d = vector.Distance(me, bottom);
+				if (d >= best)
+					continue;
+				best = d;
+				found = true;
+				m_Ladder = b;
+				m_LadderIdx = i;
+				m_LadderTop = top;
+				m_LadderBottom = bottom;
+			}
+		}
+		return found;
+	}
+
+	// a house with an open door within 40 m (not his own house): just inside its nearest door
+	protected bool FindHouseSpot(out vector spot)
+	{
+		vector me = m_Bot.GetPosition();
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(me, 40, objs, null);
+		float best = 1000000;
+		Building pick = null;
+		foreach (Object o : objs)
+		{
+			Building b = Building.Cast(o);
+			if (!b || b.GetDoorCount() == 0 || b == m_EnemyHouse)
+				continue;
+			if (InsideBox(b, m_LastSeenPos))
+				continue;
+			float d = vector.Distance(me, b.GetPosition());
+			if (d >= best || MateNear(b.GetPosition(), 4))
+				continue;
+			best = d;
+			pick = b;
+		}
+		if (!pick || !PickEntry(pick, me))
+			return false;
+		spot = m_EntryIn;
+		return true;
+	}
+
+	// riflemen of the camp gone for a tower / a house now
+	protected int HighGrounders()
+	{
+		int n = 0;
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return 0;
+		array<PlayerBase> all = srv.AliveBots();
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (mb && mb.m_CampId == m_CampId && mb.m_HighGround && mb.m_Role == BotsRoleId.RIFLEMAN)
+				n++;
+		}
+		return n;
 	}
 
 	// ---------------------------------------------------------------- pushing as a group
@@ -3296,6 +3446,7 @@ class BotBrain : Managed
 		m_Ladder = null;
 		m_LadderIdx = -1;
 		m_LadderTries = 0;
+		m_TowerClimb = false;
 	}
 
 	// a real walkable way up to him: the navmesh has a floor where he stands (not just the ground under
@@ -3646,6 +3797,11 @@ class BotBrain : Managed
 		if (atTop || atBottom || m_LadderIdx < 0)
 		{
 			cl.Exit();
+			if (atTop && m_TowerClimb)
+			{
+				m_Perched = true;                // up the tower: holds it
+				Arrive(BotTactic.HOLD);
+			}
 			if (atBottom)
 				m_LadderFailed = m_Ladder;
 			ClearLadder();
