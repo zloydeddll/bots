@@ -109,7 +109,14 @@ class BotDog : Managed
 			vector foePos = m_Target.GetPosition();
 			float d = BotsUtil.Dist2D(pos, foePos);
 			vector toFoe = foePos - pos;
-			if (d < 1.8)
+			// up on a platform / a roof: the dog cannot reach him - it stands below and waits, no jumping
+			// and snapping in the air (its bites then hit the bots standing round it)
+			bool outOfReach = Math.AbsFloat(foePos[1] - pos[1]) > 1.3;
+			if (outOfReach && d < 4)
+			{
+				wantYaw = toFoe.VectorToAngles()[0];
+			}
+			else if (d < 1.8)
 			{
 				wantYaw = toFoe.VectorToAngles()[0];
 				if (cmd == DayZAnimalConstants.COMMANDID_MOVE && m_AttackIn <= 0 && Math.AbsFloat(BotsUtil.AngleDiff(wantYaw, m_Yaw)) < 40)

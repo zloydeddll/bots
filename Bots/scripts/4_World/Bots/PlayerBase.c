@@ -63,6 +63,8 @@ modded class PlayerBase
 	override void EEHitBy(TotalDamageResult damageResult, int damageType, EntityAI source, int component, string dmgZone, string ammo, vector modelPos, float speedCoef)
 	{
 		super.EEHitBy(damageResult, damageType, source, component, dmgZone, ammo, modelPos, speedCoef);
+		if (m_BotsBrain && GetGame().IsServer() && IsAlive() && Bots_OwnDogHit(source, damageResult))
+			return;
 		if (m_BotsBrain && GetGame().IsServer() && IsAlive())
 		{
 			// a tougher fighter (health over 100): part of the damage comes back at once
@@ -77,6 +79,24 @@ modded class PlayerBase
 			}
 			m_BotsBrain.OnHit(source);
 		}
+	}
+
+	// the attack of the camp's own dog caught a bot standing next to its target: the bite does nothing
+	// (the game's dog attack hurts everyone in front of it, not only the one it goes for)
+	protected bool Bots_OwnDogHit(EntityAI source, TotalDamageResult damageResult)
+	{
+		AnimalBase dog = AnimalBase.Cast(source);
+		if (!dog || !dog.Bots_GetDog() || dog.Bots_GetDog().m_Faction != m_BotsBrain.m_Faction)
+			return false;
+		if (damageResult)
+		{
+			AddHealth("", "Health", damageResult.GetDamage("", "Health"));
+			AddHealth("", "Blood", damageResult.GetDamage("", "Blood"));
+			AddHealth("", "Shock", damageResult.GetDamage("", "Shock"));
+		}
+		if (GetBleedingManagerServer() && GetBleedingSourceCount() > 0)
+			GetBleedingManagerServer().RemoveMostSignificantBleedingSource();
+		return true;
 	}
 
 	EntityAI m_BotsGun;

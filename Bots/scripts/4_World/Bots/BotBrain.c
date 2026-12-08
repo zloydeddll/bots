@@ -131,7 +131,8 @@ class BotBrain : Managed
 		{
 			// everything walkable, over fences and low walls too; no swimming / crawling
 			s_Filter = new PGFilter();
-			int excl = PGPolyFlags.DISABLED | PGPolyFlags.SWIM | PGPolyFlags.SWIM_SEA | PGPolyFlags.JUMP_DOWN | PGPolyFlags.CRAWL | PGPolyFlags.CROUCH;   // fences and low walls: over them (the bot vaults / climbs)
+			// low passages (crouch / crawl) are allowed: the bot ducks or goes prone where the way is low
+			int excl = PGPolyFlags.DISABLED | PGPolyFlags.SWIM | PGPolyFlags.SWIM_SEA | PGPolyFlags.JUMP_DOWN;   // fences and low walls: over them (the bot vaults / climbs)
 			s_Filter.SetFlags(PGPolyFlags.ALL, excl, PGPolyFlags.NONE);
 		}
 	}
@@ -163,6 +164,12 @@ class BotBrain : Managed
 			ThrowStep(dt, hic);
 			return;
 		}
+		if (m_Bot.GetCommand_Ladder())
+		{
+			LadderStep(dt, hic);
+			return;
+		}
+		m_UpSearchIn -= dt;
 		m_SinceSeen += dt;
 		m_ReplanIn -= dt;
 		m_UnderFire -= dt;
@@ -250,7 +257,28 @@ class BotBrain : Managed
 				pitch = true;
 				m_Path.Clear();
 			}
-			else if (m_ChaseHold > 0 && !m_Sees)
+			else if (m_LadderIdx >= 0 && !m_Sees)
+			{
+				// the enemy is up on a platform: to the foot of the ladder, then up
+				walking = true;              // (not standing still: no aim pose, the ladder needs the usual movement)
+				speed = 2;
+				if (BotsUtil.Dist2D(pos, m_LadderBottom) < 1.2)
+				{
+					speed = 0;
+					m_Path.Clear();
+					vector toLadder = m_LadderTop - pos;
+					wantYaw = toLadder.VectorToAngles()[0];
+					turn = true;
+					TryLadder();
+				}
+				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, m_LadderBottom) > 1)
+				{
+					PlanPath(m_LadderBottom);
+					if (m_Path.Count() == 0)
+						m_Path.Insert(m_LadderBottom);
+				}
+			}
+			else if (m_ChaseHold > 0 && !m_Sees && !m_Above)
 			{
 				// the way to him leads nowhere (a fence, a closed yard): a position here, the gun at where
 				// he is, instead of running up and down the wall
@@ -325,6 +353,36 @@ class BotBrain : Managed
 
 		if (walking)
 			OpenNearDoors(dt);
+		bool prone = false;
+		if (walking && speed > 0)
+		{
+			// a low way (under pipes, a platform, a half-open gate): ducked or crawling while it lasts
+			m_LowIn -= dt;
+			if (m_LowIn <= 0)
+			{
+				m_LowIn = 0.4;
+				int low = LowAhead(wantYaw);
+				if (low > 0)
+				{
+					m_LowStance = low;
+					m_LowFor = 1.6;
+				}
+			}
+			m_LowFor -= dt;
+			if (m_LowFor > 0)
+			{
+				if (m_LowStance == 2)
+				{
+					prone = true;
+					speed = Math.Min(speed, 2);
+				}
+				else
+				{
+					crouch = true;
+					speed = Math.Min(speed, 2);
+				}
+			}
+		}
 		if (walking)
 		{
 			if (m_DetourFor > 0)
@@ -395,10 +453,10 @@ class BotBrain : Managed
 			m_RaiseHold = 5;
 		else
 			m_RaiseHold -= dt;
-		raise = m_RaiseHold > 0 && HasGun() && speed < 3;   // sprinting: the gun down, like a player
+		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone;   // sprinting / crawling: the gun down
 		bool aimPose = AimPose(raise && speed == 0 && !walking, crouch, dt);
 		if (!aimPose)
-			ApplyStance(crouch, raise, dt);   // the aim command holds the pose itself
+			ApplyStance(crouch, raise, dt, prone);   // the aim command holds the pose itself
 		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, raise);   // held, not a click
 		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, speed);
 		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, 0);
@@ -471,7 +529,7 @@ class BotBrain : Managed
 		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
 		line += " moveCmd=" + B(m_Bot.GetCommand_Move() != null) + " aimCmd=" + B(BotsAimCommand.Cast(m_Bot.GetCommand_Script()) != null) + " stance " + m_StanceIdx;
 		line += " tactic " + m_Tactic + " crouched=" + B(m_Crouched) + " hp " + Math.Round(m_Bot.GetHealth("", "Health"));
-		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn + " rounds " + m_MagLeft + "/" + m_Capacity;
+		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn + " rounds " + m_MagLeft + "/" + m_Capacity + " above=" + B(m_Above) + " ladder " + m_LadderIdx + " low " + m_LowStance;
 
 		Print(line);
 	}
@@ -541,12 +599,23 @@ class BotBrain : Managed
 			}
 			else
 			{
-				m_Sees = CanSee(m_Target);
-				if (m_Sees)
+				bool vis = CanSee(m_Target);
+				if (vis)
 				{
 					m_LastSeenPos = m_Target.GetPosition();
 					m_SinceSeen = 0;
 				}
+				// up on a platform / roof: right under him (through the gaps of the floor) no standing and aiming
+				// upwards - a way up to him, or a place farther off where he can really be shot
+				float above = m_Target.GetPosition()[1] - m_Bot.GetPosition()[1];
+				m_Above = above > 2.2;
+				m_Sees = vis;
+				if (vis && m_Above && BotsUtil.Dist2D(m_Bot.GetPosition(), m_Target.GetPosition()) < above * 1.4)
+					m_Sees = false;
+				if (!m_Above)
+					ClearLadder();
+				else if (!m_Sees)
+					PlanWayUp();
 				float forgetMul = 1.6;
 				if (g)
 					forgetMul = g.ForgetDistance;
@@ -875,6 +944,8 @@ class BotBrain : Managed
 
 	protected void DropTarget()
 	{
+		ClearLadder();
+		m_Above = false;
 		m_Tactic = BotTactic.NONE;
 		m_Target = null;
 		m_Sees = false;
@@ -1374,9 +1445,9 @@ class BotBrain : Managed
 	}
 	float m_StanceAgain;
 
-	protected void ApplyStance(bool crouch, bool raise, float dt)
+	protected void ApplyStance(bool crouch, bool raise, float dt, bool prone = false)
 	{
-		m_Crouched = crouch;
+		m_Crouched = crouch || prone;
 		HumanCommandMove cm = m_Bot.GetCommand_Move();
 		if (!cm)
 		{
@@ -1384,7 +1455,9 @@ class BotBrain : Managed
 			return;
 		}
 		int want = DayZPlayerConstants.STANCEIDX_ERECT;
-		if (crouch && raise)
+		if (prone)
+			want = DayZPlayerConstants.STANCEIDX_PRONE;
+		else if (crouch && raise)
 			want = DayZPlayerConstants.STANCEIDX_RAISEDCROUCH;
 		else if (crouch)
 			want = DayZPlayerConstants.STANCEIDX_CROUCH;
@@ -1393,7 +1466,7 @@ class BotBrain : Managed
 		// the game drops the raised weapon of a bot at once: as soon as it is down while it should be up,
 		// the stance is forced again (a short pause so the raise animation is not restarted every frame)
 		m_StanceAgain -= dt;
-		bool wrong = m_Bot.IsRaised() != raise;
+		bool wrong = !prone && m_Bot.IsRaised() != raise;
 		if (want == m_StanceIdx && !(wrong && m_StanceAgain <= 0))
 			return;
 		m_StanceIdx = want;
@@ -2742,6 +2815,227 @@ class BotBrain : Managed
 		m_AvoidFor = 1.5;
 	}
 
+	// ---------------------------------------------------------------- low ways, ladders, an enemy up high
+
+	float m_LowIn;
+	float m_LowFor;
+	int m_LowStance;                          // 1 = ducked, 2 = crawling
+
+	// the way ahead: 0 = free (or a wall), 1 = only ducked (blocked at the head, free at the waist),
+	// 2 = only crawling (blocked at the waist too, free just above the ground). A wall blocks every height
+	protected int LowAhead(float yaw)
+	{
+		vector dir = Vector(yaw, 0, 0).AnglesToVector();
+		dir[1] = 0;
+		dir.Normalize();
+		vector base = m_Bot.GetPosition() + dir * 0.3;
+		if (!SolidRay(base + Vector(0, 1.5, 0), dir, 1.6))
+			return 0;                             // free at the head: walks upright
+		if (SolidRay(base + Vector(0, 0.3, 0), dir, 1.6))
+			return 0;                             // blocked at the ground: a wall / fence (climb or go round)
+		if (!SolidRay(base + Vector(0, 0.95, 0), dir, 1.6))
+			return 1;
+		return 2;
+	}
+
+	protected bool SolidRay(vector from, vector dir, float len)
+	{
+		vector contact;
+		vector contactDir;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, from + dir * len, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
+			return false;
+		if (hits.Count() == 0)
+			return true;                          // the ground itself
+		for (int i = 0; i < hits.Count(); i++)
+		{
+			Object o = hits.Get(i);
+			if (!o || o.IsMan() || DayZCreature.Cast(o))
+				continue;
+			EntityAI e = EntityAI.Cast(o);
+			if (e && e.GetHierarchyRoot() == m_Bot)
+				continue;
+			return true;
+		}
+		return false;
+	}
+
+	bool m_Above;                             // the target stands high above (a platform, a roof)
+	float m_UpSearchIn;
+	Building m_Ladder;
+	int m_LadderIdx = -1;
+	vector m_LadderBottom;
+	vector m_LadderTop;
+	float m_LadderFor;
+	int m_LadderTries;
+	Building m_LadderFailed;                  // a ladder that did not work: not again for this fight
+
+	protected void ClearLadder()
+	{
+		m_Ladder = null;
+		m_LadderIdx = -1;
+		m_LadderTries = 0;
+	}
+
+	// the enemy is up high and out of sight: a ladder of a building near him that leads to his height;
+	// none: a place around him, a bit off, from where he can be seen (not right under him). Every 4 s at most
+	protected void PlanWayUp()
+	{
+		if (m_LadderIdx >= 0 || m_UpSearchIn > 0 || !m_Target)
+			return;
+		m_UpSearchIn = 4;
+		if (FindLadder())
+		{
+			m_Path.Clear();
+			m_ChaseHold = 0;
+			if (m_Tactic != BotTactic.HIDE)
+				m_Tactic = BotTactic.NONE;
+			return;
+		}
+		if (m_Tactic != BotTactic.NONE || m_Role == BotsRoleId.SNIPER)
+			return;
+		vector spot;
+		if (FindAngleSpot(spot))
+		{
+			m_ChaseHold = 0;
+			GoTo(spot, BotTactic.HOLD);
+		}
+	}
+
+	protected bool FindLadder()
+	{
+		vector tp = m_Target.GetPosition();
+		vector me = m_Bot.GetPosition();
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(tp, 30, objs, null);
+		float best = 90;
+		bool found = false;
+		foreach (Object o : objs)
+		{
+			Building b = Building.Cast(o);
+			if (!b || b == m_LadderFailed)
+				continue;
+			int n = b.GetLaddersCount();
+			for (int i = 0; i < n; i++)
+			{
+				vector top = LadderPoint(b, b.GetLadderPosTop(i));
+				vector bottom = LadderPoint(b, b.GetLadderPosBottom(i));
+				if (top[1] < tp[1] - 2.5 || top[1] > tp[1] + 2.5)
+					continue;                    // leads to another floor
+				if (BotsUtil.Dist2D(top, tp) > 20 || bottom[1] > me[1] + 2)
+					continue;
+				float d = vector.Distance(me, bottom);
+				if (d >= best)
+					continue;
+				best = d;
+				found = true;
+				m_Ladder = b;
+				m_LadderIdx = i;
+				m_LadderTop = top;
+				m_LadderBottom = bottom;
+			}
+		}
+		if (found)
+			Print("[Bots] camp " + m_CampId + ": up the ladder of " + m_Ladder.GetType() + " to the enemy (" + Math.Round(best) + " m to it)");
+		return found;
+	}
+
+	// the engine gives the ends of a ladder in the building's own space (or in the world's, by version)
+	protected vector LadderPoint(Building b, vector p)
+	{
+		if (p.Length() < 100 && b.GetPosition().Length() > 200)
+			return b.ModelToWorld(p);
+		return p;
+	}
+
+	// at the foot of the ladder: onto it (from the usual movement only, a few tries)
+	protected void TryLadder()
+	{
+		if (!m_Ladder || m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
+			return;
+		HumanCommandMove cm = m_Bot.GetCommand_Move();
+		if (cm && cm.IsChangingStance())
+			return;
+		m_LadderTries++;
+		if (m_LadderTries > 40)
+		{
+			Print("[Bots] camp " + m_CampId + ": could not get onto the ladder of " + m_Ladder.GetType());
+			m_LadderFailed = m_Ladder;
+			ClearLadder();
+			return;
+		}
+		if (m_LadderTries % 10 != 1)
+			return;                              // a try about every few frames
+		m_Bot.SetClimbingLadderType("wood");
+		m_Bot.StartCommand_Ladder(m_Ladder, m_LadderIdx);
+		m_LadderFor = 0;
+		m_StanceIdx = -1;
+	}
+
+	// on the ladder: up (the forward input climbs), off at the top
+	protected void LadderStep(float dt, HumanInputController hic)
+	{
+		HumanCommandLadder cl = m_Bot.GetCommand_Ladder();
+		m_LadderFor += dt;
+		float climb = 2;
+		float angle = 0;
+		if (m_LadderFor > 18)
+			angle = 180;                         // no way off up there: down again
+		hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, false);
+		hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, climb);
+		hic.OverrideMovementAngle(HumanInputControllerOverrideType.ENABLED, angle);
+		if (!cl || !cl.CanExit())
+			return;
+		bool atTop = m_LadderIdx >= 0 && m_Bot.GetPosition()[1] > m_LadderTop[1] - 0.8;
+		bool atBottom = m_LadderFor > 18 && m_Bot.GetPosition()[1] < m_LadderBottom[1] + 0.8;
+		if (atTop || atBottom || m_LadderIdx < 0)
+		{
+			cl.Exit();
+			if (atBottom)
+				m_LadderFailed = m_Ladder;
+			ClearLadder();
+			m_Path.Clear();
+			m_ChaseHold = 0;
+		}
+	}
+
+	// around the enemy up high, 8 directions: a place on the navmesh a bit away from under him, from where
+	// a ray reaches his chest; the nearest to the bot
+	protected bool FindAngleSpot(out vector spot)
+	{
+		vector tp = m_Target.GetPosition();
+		vector chest = AimPoint(m_Target);
+		vector me = m_Bot.GetPosition();
+		float r = Math.Clamp((tp[1] - me[1]) * 1.8 + 4, 8, 25);
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		float best = 1000000;
+		bool found = false;
+		float start = Math.RandomFloat(0, Math.PI2);
+		for (int k = 0; k < 8; k++)
+		{
+			float ang = start + k * Math.PI2 / 8;
+			vector cand = tp + Vector(Math.Cos(ang) * r, 0, Math.Sin(ang) * r);
+			cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+			if (world)
+			{
+				vector onMesh;
+				if (!world.SampleNavmeshPosition(cand, 3, s_Filter, onMesh))
+					continue;
+				cand = onMesh;
+			}
+			float d = BotsUtil.Dist2D(me, cand);
+			if (d >= best || SpotTaken(cand, 2))
+				continue;
+			if (Blocks(cand + Vector(0, 1.6, 0), chest))
+				continue;
+			best = d;
+			spot = cand;
+			found = true;
+		}
+		return found;
+	}
+
 	// stuck at a wall again and again: another goal (a patrol point elsewhere, another spot near the enemy)
 	protected void GiveUpGoal()
 	{
@@ -3316,7 +3610,7 @@ class BotBrain : Managed
 	protected bool WantsSuppress(float dt, vector pos)
 	{
 		m_Suppressing = false;
-		if (m_Role != BotsRoleId.HEAVY || m_Sees || m_SinceSeen > 9 || !m_Target)
+		if (m_Role != BotsRoleId.HEAVY || m_Sees || m_Above || m_SinceSeen > 9 || !m_Target)
 			return false;
 		float supDist = vector.Distance(pos, m_LastSeenPos);
 		if (supDist < 3 || supDist > m_Range)
