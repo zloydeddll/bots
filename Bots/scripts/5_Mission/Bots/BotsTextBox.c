@@ -51,7 +51,14 @@ class BotsTextBox: Managed
 		m_Input = EditBoxWidget.Cast(root.FindAnyWidget("Input"));
 		m_View = MultilineTextWidget.Cast(root.FindAnyWidget("View"));
 		if (m_Input)
+		{
 			m_Input.SetColor(ARGB(0, 0, 0, 0));
+			// the engine's own edit box draws its cursor at the end of its one long line of text, also with
+			// the text hidden: that cursor ran off to the right the more was typed. The box is moved out of
+			// the field (the panel clips it away): it still gets the keys (the focus is given by a click on
+			// the field, see Sync), and the cursor seen is the «|» in our own text
+			m_Input.SetPos(3, 0);
+		}
 	}
 
 	static void SetShared(Widget caret, TextWidget measure)
