@@ -130,6 +130,19 @@ class BotsClient
 					continue;
 				if (low.Contains("melee") || low.Contains("zmb") || low.Contains("zombie") || low.Contains("animal") || low.Contains("fist") || low.Contains("body") || low.Contains("meat") || low.Contains("player") || low.Contains("char") || low.Contains("vehicle") || low.Contains("car_") || low.Contains("drop") || low.Contains("rain") || low.Contains("arrow") || low.Contains("bolt"))
 					continue;
+				// only a set that really has sounds (some config entries are empty: «m_SoundObject is null»)
+				array<string> shaders = new array<string>();
+				GetGame().ConfigGetTextArray("CfgSoundSets " + setName + " soundShaders", shaders);
+				if (shaders.Count() == 0)
+					continue;
+				bool shaderOk = true;
+				foreach (string sh : shaders)
+				{
+					if (!GetGame().ConfigIsExisting("CfgSoundShaders " + sh))
+						shaderOk = false;
+				}
+				if (!shaderOk)
+					continue;
 				s_ImpactSets.Insert(setName);
 			}
 			string listed = "";

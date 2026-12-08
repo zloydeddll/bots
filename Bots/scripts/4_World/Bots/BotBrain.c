@@ -1992,6 +1992,18 @@ class BotBrain : Managed
 		{
 			vector onMeshFrom;
 			vector onMeshTo;
+			if (UpOffMesh(world))
+			{
+				// up on a deck the navmesh does not know: a navmesh path would start on the ground below
+				// (and the bot would walk off the edge); straight over the deck to a goal at its level
+				float goalDy = goal[1] - from[1];
+				if (Math.AbsFloat(goalDy) < 1.5)
+				{
+					m_Path.Insert(goal);
+					m_PathIdx = 0;
+					return;
+				}
+			}
 			if (world.SampleNavmeshPosition(from, 3, s_Filter, onMeshFrom))
 				from = onMeshFrom;
 			if (world.SampleNavmeshPosition(to, 6, s_Filter, onMeshTo))
@@ -2015,6 +2027,17 @@ class BotBrain : Managed
 			m_Path.Insert(to);
 	}
 
+	// the bot stands on a floor the navmesh does not have (the nearest navmesh is well below him)
+	protected bool UpOffMesh(AIWorld world)
+	{
+		vector at = m_Bot.GetPosition();
+		vector onMesh;
+		if (!world.SampleNavmeshPosition(at, 3, s_Filter, onMesh))
+			return at[1] - GetGame().SurfaceY(at[0], at[2]) > 1.5;
+		float below = at[1] - onMesh[1];
+		return below > 1.2;
+	}
+
 	protected float PathLength(vector from, array<vector> path, int startIdx)
 	{
 		float len = 0;
@@ -2033,6 +2056,8 @@ class BotBrain : Managed
 		AIWorld world = GetGame().GetWorld().GetAIWorld();
 		if (!world)
 			return;
+		if (UpOffMesh(world))
+			return;                          // up on a deck with no navmesh: the straight way stays
 		vector from = m_Bot.GetPosition();
 		vector onMeshFrom;
 		if (world.SampleNavmeshPosition(from, 3, s_Filter, onMeshFrom))
@@ -2354,6 +2379,9 @@ class BotBrain : Managed
 			return m_EntryOut;
 		if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 12)
 			return m_LastSeenPos;
+		float seenUp = m_LastSeenPos[1] - GetGame().SurfaceY(m_LastSeenPos[0], m_LastSeenPos[2]);
+		if (seenUp > 1.5)
+			return m_LastSeenPos;           // up on a deck / roof: his own place (no line on the ground under him)
 		// the line stands across the way from the camp to the enemy
 		vector fwd = m_LastSeenPos - m_Home;
 		fwd[1] = 0;
