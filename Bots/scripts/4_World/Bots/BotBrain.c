@@ -2023,7 +2023,27 @@ class BotBrain : Managed
 			if (UpOffMesh(world))
 			{
 				// up on a deck the navmesh does not know: a navmesh path would start on the ground below
-				// (and the bot would walk off the edge); straight over the deck to a goal at its level
+				// (and the bot would walk off the edge). The camp's walk map knows the deck: along it (to a
+				// place on it, or down to the ground the nearest way), the goal itself after it
+				BotsServer deckSrv = BotsServer.Get();
+				BotsNavGrid deckNav = null;
+				if (deckSrv)
+					deckNav = deckSrv.Nav(m_CampId);
+				if (deckNav)
+				{
+					array<vector> deckWay = new array<vector>();
+					if (deckNav.Route(from, goal, deckWay) && deckWay.Count() > 0)
+					{
+						foreach (vector dw : deckWay)
+							m_Path.Insert(dw);
+						float endGap = vector.Distance(deckWay[deckWay.Count() - 1], goal);
+						if (endGap > 1.0)
+							m_Path.Insert(goal);
+						m_PathIdx = 0;
+						return;
+					}
+				}
+				// no map: straight over the deck to a goal at its level
 				float goalDy = goal[1] - from[1];
 				if (Math.AbsFloat(goalDy) < 1.5)
 				{
@@ -3499,6 +3519,13 @@ class BotBrain : Managed
 		if (m_NavUpCool > 0)
 			return false;
 		vector tp = m_Target.GetPosition();
+		// the camp's walk map: the way at once, no rays
+		BotsServer navSrv = BotsServer.Get();
+		BotsNavGrid nav = null;
+		if (navSrv)
+			nav = navSrv.Nav(m_CampId);
+		if (nav)
+			return MapWay(nav, tp);
 		int now = GetGame().GetTime();
 		bool stale = !s_RampWay || vector.Distance(tp, s_RampAt) > 3 || now - s_RampTime > 30000;
 		if (stale && now - s_RampTime > 5000)
@@ -3530,6 +3557,39 @@ class BotBrain : Managed
 
 	// downward ways first (a ramp is followed down to its foot before the rest of a big floor is felt);
 	// the way ends where the floor is at the bot's own level or on the ground (a ramp into the water too)
+	// a way to «goal» along the camp's walk map: from the ground the navmesh to its entry, then the map's
+	// points (steps and climbs); from a deck straight along the map
+	protected bool MapWay(BotsNavGrid nav, vector goal)
+	{
+		array<vector> way = new array<vector>();
+		vector me = m_Bot.GetPosition();
+		if (!nav.Route(me, goal, way) || way.Count() == 0)
+			return false;
+		bool onFloor = nav.IsFloor(nav.NodeAt(me));
+		if (onFloor)
+		{
+			m_Path.Clear();
+			m_PathIdx = 0;
+		}
+		else
+		{
+			PlanPath(way[0]);
+			if (m_Path.Count() == 0)
+			{
+				m_Path.Insert(way[0]);
+				m_PathIdx = 0;
+			}
+		}
+		for (int i = 1; i < way.Count(); i++)
+			m_Path.Insert(way[i]);
+		if (onFloor)
+			m_Path.InsertAt(way[0], 0);
+		m_PathGoal = goal;
+		m_ReplanIn = 3;
+		m_NavUpGoal = goal;
+		return true;
+	}
+
 	protected void ScanRamp(vector start, float lowY, array<vector> way)
 	{
 		array<int> open = new array<int>();

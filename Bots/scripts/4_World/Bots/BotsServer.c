@@ -45,6 +45,7 @@ class BotsServer
 	protected ref map<int, ref BotsCampState> m_States = new map<int, ref BotsCampState>();
 	protected ref array<PlayerBase> m_Alive = new array<PlayerBase>();
 	protected ref array<ref BotsCorpse> m_Corpses = new array<ref BotsCorpse>();
+	protected ref map<int, ref BotsNavGrid> m_Nav = new map<int, ref BotsNavGrid>();
 	protected float m_Time;
 
 	static BotsServer Get()
@@ -186,6 +187,7 @@ class BotsServer
 		}
 		array<Man> players = new array<Man>();
 		GetGame().GetPlayers(players);
+		UpdateNav();
 
 		foreach (BotsCamp camp : m_Cfg.Camps)
 		{
@@ -294,6 +296,51 @@ class BotsServer
 				best = d;
 		}
 		return best;
+	}
+
+	// ---------------------------------------------------------------- walk maps of the camps
+
+	// the walk map of a camp (null while there is none yet)
+	BotsNavGrid Nav(int campId)
+	{
+		BotsNavGrid nav;
+		if (m_Nav.Find(campId, nav) && nav.Ready)
+			return nav;
+		return null;
+	}
+
+	// one map at a time is built (loaded ones are there at once); a moved / resized camp gets a new one
+	protected void UpdateNav()
+	{
+		bool busy = false;
+		foreach (int id, BotsNavGrid have : m_Nav)
+		{
+			if (have.Busy)
+				busy = true;
+		}
+		foreach (BotsCamp camp : m_Cfg.Camps)
+		{
+			if (!camp.Enabled)
+				continue;
+			float want = Math.Clamp(camp.Radius + camp.Aggro, 20, 150);
+			BotsNavGrid nav;
+			if (m_Nav.Find(camp.Id, nav))
+			{
+				bool same = vector.Distance(nav.Center, camp.Pos) < 1.0 && nav.R == Math.Round(want);
+				if (same)
+					continue;
+				nav.Stop();
+				m_Nav.Remove(camp.Id);
+				continue;                        // a new one from the next second on
+			}
+			if (busy)
+				continue;
+			nav = new BotsNavGrid(camp.Id, camp.Pos, want);
+			m_Nav.Set(camp.Id, nav);
+			nav.Start();
+			if (nav.Busy)
+				busy = true;
+		}
 	}
 
 	protected BotsCampState State(BotsCamp camp)
