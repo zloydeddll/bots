@@ -10,4 +10,16 @@ modded class EmoteManager
 			return 0;
 		return m_CurrentGestureID;
 	}
+
+	// a bot sitting at the camp fire: up at once (a fight)
+	void Bots_StopEmote()
+	{
+		if (m_Callback && m_bEmoteIsPlaying)
+			m_Callback.InternalCommand(DayZPlayerConstants.CMD_ACTIONINT_INTERRUPT);
+	}
+
+	bool Bots_Playing()
+	{
+		return m_bEmoteIsPlaying;
+	}
 }

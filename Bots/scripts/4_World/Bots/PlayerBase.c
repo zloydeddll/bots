@@ -35,6 +35,10 @@ modded class PlayerBase
 			if (DayZCreature.Cast(ai) && !beast)
 				return false;
 		}
+		// the camp's own companion mutant does not go for the bots of its faction
+		ZombieBase guard = ZombieBase.Cast(ai);
+		if (m_BotsBrain && guard && guard.m_BotsFaction == m_BotsBrain.m_Faction)
+			return false;
 		return super.CanBeTargetedByAI(ai);
 	}
 

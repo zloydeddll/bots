@@ -10,7 +10,7 @@ class BotsSlot
 
 class BotsDogSlot
 {
-	AnimalBase Dog;
+	EntityAI Dog;                // a dog (BotDog) or another companion
 	float BackAt;
 };
 
@@ -20,6 +20,8 @@ class BotsCampState
 	bool Active;
 	ref array<ref BotsSlot> Slots = new array<ref BotsSlot>();
 	ref array<ref BotsDogSlot> Dogs = new array<ref BotsDogSlot>();
+	ItemBase Fire;               // the camp fire at night
+	vector FirePos;
 };
 
 class BotsCorpse
@@ -206,6 +208,7 @@ class BotsServer
 				Deactivate(st);
 				continue;
 			}
+			UpdateFire(camp, st);
 			// killed ones come back when their time is up and nobody is right at the camp
 			foreach (BotsSlot slot : st.Slots)
 			{
@@ -222,7 +225,10 @@ class BotsServer
 			foreach (BotsDogSlot ds : st.Dogs)
 			{
 				if (ds.Dog && ds.Dog.IsAlive())
+				{
+					LeashGuard(ds.Dog, camp, players);
 					continue;
+				}
 				if (ds.Dog)
 				{
 					Print("[Bots] camp " + camp.Id + ": a dog died");
@@ -258,6 +264,22 @@ class BotsServer
 				m_Corpses.Remove(c);
 			}
 		}
+	}
+
+	// a companion that guards the camp (not an animal: it cannot be led) and wandered off: back to the camp,
+	// when no player is close enough to see it
+	protected void LeashGuard(EntityAI e, BotsCamp camp, array<Man> players)
+	{
+		ZombieBase guard = ZombieBase.Cast(e);
+		if (!guard || guard.m_BotsFaction < 0)
+			return;
+		if (BotsUtil.Dist2D(guard.GetPosition(), camp.Pos) < camp.Radius + 40)
+			return;
+		if (NearestPlayer(guard.GetPosition(), players) < 80 || NearestPlayer(camp.Pos, players) < 80)
+			return;
+		vector back = camp.Pos;
+		back[1] = GetGame().SurfaceY(back[0], back[2]);
+		guard.SetPosition(back);
 	}
 
 	protected float NearestPlayer(vector pos, array<Man> players)
@@ -322,6 +344,7 @@ class BotsServer
 	protected void Deactivate(BotsCampState st)
 	{
 		st.Active = false;
+		PutOutFire(st);
 		foreach (BotsSlot slot : st.Slots)
 		{
 			if (slot.Bot && slot.Bot.IsAlive())
@@ -341,6 +364,85 @@ class BotsServer
 		}
 	}
 
+	// ---------------------------------------------------------------- camp life: the fire at night, shelter
+
+	static bool Raining()
+	{
+		Weather w = GetGame().GetWeather();
+		return w && w.GetRain() && w.GetRain().GetActual() > 0.4;
+	}
+
+	static bool EmissionNow()
+	{
+#ifdef EMISSIONS
+		Emission_Server em = Emission_Server.Get();
+		return em && em.IsActive();
+#else
+		return false;
+#endif
+	}
+
+	// rain or an emission: the bots of the camps go under a roof
+	static bool WantShelter()
+	{
+		return Raining() || EmissionNow();
+	}
+
+	// at night (no rain, no emission) a fire burns in the middle of the camp; by day it goes out
+	protected void UpdateFire(BotsCamp camp, BotsCampState st)
+	{
+		bool want = GetGame().GetWorld().IsNight() && !WantShelter();
+		if (!want)
+		{
+			PutOutFire(st);
+			return;
+		}
+		Fireplace fp = Fireplace.Cast(st.Fire);
+		if (!fp)
+		{
+			vector pos = camp.Pos;
+			AIWorld world = GetGame().GetWorld().GetAIWorld();
+			vector onMesh;
+			if (world && BotBrain.s_Filter && world.SampleNavmeshPosition(pos, 6, BotBrain.s_Filter, onMesh))
+				pos = onMesh;
+			pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+			fp = Fireplace.Cast(GetGame().CreateObjectEx("Fireplace", pos, ECE_PLACE_ON_SURFACE));
+			if (!fp)
+				return;
+			fp.SetLifetime(3600);
+			st.Fire = fp;
+			st.FirePos = pos;
+		}
+		if (fp.IsBurning())
+			return;
+		// fuel and a start (again, when the wood burnt down)
+		ItemBase wood = ItemBase.Cast(fp.GetInventory().CreateAttachment("Firewood"));
+		if (wood)
+			wood.SetQuantity(wood.GetQuantityMax());
+		fp.GetInventory().CreateAttachment("WoodenStick");
+		fp.StartFire(true);
+	}
+
+	protected void PutOutFire(BotsCampState st)
+	{
+		if (st.Fire)
+			GetGame().ObjectDelete(st.Fire);
+		st.Fire = null;
+	}
+
+	// where the camp fire burns (for the bots that sit round it)
+	bool CampFire(int campId, out vector pos)
+	{
+		BotsCampState st;
+		if (!m_States.Find(campId, st) || !st.Fire)
+			return false;
+		Fireplace fp = Fireplace.Cast(st.Fire);
+		if (!fp || !fp.IsBurning())
+			return false;
+		pos = st.FirePos;
+		return true;
+	}
+
 	// ---------------------------------------------------------------- dogs
 
 	protected void SpawnDogSlot(BotsCamp camp, BotsDogSlot ds)
@@ -351,10 +453,21 @@ class BotsServer
 			ds.BackAt = m_Time + 300;
 	}
 
-	protected AnimalBase SpawnDog(BotsCamp camp)
+	protected EntityAI SpawnDog(BotsCamp camp)
 	{
 		array<string> kinds = new array<string>();
-		if (camp.Faction % 2 == 0)
+		array<string> own = BotsUtil.List(camp.Companion);
+		foreach (string ownKind : own)
+		{
+			string picked = BotsUtil.Pick(ownKind);
+			if (picked != "")
+				kinds.Insert(picked);
+		}
+		if (kinds.Count() > 0)
+		{
+			// the camp's own companion (a mutant...)
+		}
+		else if (camp.Faction % 2 == 0)
 		{
 			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Vest");
 			kinds.Insert("Animal_CanisFamiliaris_Dobermann_Brown");
@@ -372,15 +485,31 @@ class BotsServer
 		pos[0] = pos[0] + Math.Cos(ang) * r;
 		pos[2] = pos[2] + Math.Sin(ang) * r;
 		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
-		AnimalBase dog = AnimalBase.Cast(GetGame().CreateObject(kind, pos, false, true));
-		if (!dog)
+		EntityAI made = EntityAI.Cast(GetGame().CreateObject(kind, pos, false, true));
+		if (!made)
 		{
-			Print("[Bots] !!! cannot create a dog " + kind + " (camp «" + camp.Name + "»): this game version has no dobermann?");
+			Print("[Bots] !!! cannot create the companion " + kind + " (camp «" + camp.Name + "»): no such class?");
 			return null;
 		}
-		dog.Bots_SetDog(new BotDog(dog, camp));
-		Print("[Bots] camp " + camp.Id + ": a dog " + kind + " at " + pos.ToString());
-		return dog;
+		AnimalBase dog = AnimalBase.Cast(made);
+		if (dog)
+		{
+			dog.Bots_SetDog(new BotDog(dog, camp));
+			Print("[Bots] camp " + camp.Id + ": a companion " + kind + " at " + pos.ToString());
+			return dog;
+		}
+		ZombieBase guard = ZombieBase.Cast(made);
+		if (guard)
+		{
+			// not an animal: it cannot be led, it guards the camp (the bots and it leave each other alone)
+			guard.m_BotsFaction = camp.Faction;
+			guard.m_BotsHome = camp.Pos;
+			Print("[Bots] camp " + camp.Id + ": a companion " + kind + " (guards the camp) at " + pos.ToString());
+			return guard;
+		}
+		Print("[Bots] !!! " + kind + " (camp «" + camp.Name + "») is neither an animal nor a mutant / infected: removed");
+		GetGame().ObjectDelete(made);
+		return null;
 	}
 
 	protected void SpawnSlot(BotsCamp camp, BotsSlot slot)

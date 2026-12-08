@@ -50,6 +50,7 @@ class MenuBots extends AdminHudSubMenu
 	protected EditBoxWidget m_EdSnipers;
 	protected EditBoxWidget m_EdHeavies;
 	protected EditBoxWidget m_EdDogs;
+	protected EditBoxWidget m_EdCompanion;
 	protected EditBoxWidget m_EdRadius;
 	protected EditBoxWidget m_EdAggro;
 	protected EditBoxWidget m_EdRespawn;
@@ -366,6 +367,7 @@ class MenuBots extends AdminHudSubMenu
 		m_EdSnipers = null;
 		m_EdHeavies = null;
 		m_EdDogs = null;
+		m_EdCompanion = null;
 		m_EdRadius = null;
 		m_EdAggro = null;
 		m_EdRespawn = null;
@@ -442,15 +444,16 @@ class MenuBots extends AdminHudSubMenu
 		m_EdAggro = MkEdit(ex, 0.43, 0.1, 0.05);
 		MkLabel(true, "Возрождение, мин", x, 0.49, lw, 0.05);
 		m_EdRespawn = MkEdit(ex, 0.49, 0.1, 0.05);
-		MkLabel(true, "Доберманов", x, 0.55, lw, 0.05);
-		m_EdDogs = MkEdit(ex, 0.55, 0.1, 0.05);
+		MkLabel(true, "Спутники: сколько, кто", x, 0.55, lw, 0.05);
+		m_EdDogs = MkEdit(ex, 0.55, 0.06, 0.05);
+		m_EdCompanion = MkLongEdit(ex + 0.07, 0.55, ew - 0.07, 0.05);
 		m_BtnEnabled = MkButton(true, "", x, 0.62, 0.285, 0.05);
 		m_BtnHere = MkButton(true, "", x + 0.295, 0.62, 0.285, 0.05);
 		m_PosLabel = MkLabel(true, "", x, 0.68, 0.58, 0.04);
 		m_BtnSaveCamp = MkButton(true, "Сохранить лагерь", x, 0.73, 0.58, 0.06);
 		MultilineTextWidget hint = MkText(x, 0.81, 0.58, 0.16);
 		if (hint)
-			hint.SetText("Новый лагерь ставится там, где вы стоите. Боты появляются, когда игрок ближе «Общее → Появляются», и ходят в радиусе патруля. Игрок ближе «Нападают ближе» — атакуют всем лагерем. Убитые возвращаются через время возрождения.");
+			hint.SetText("Новый лагерь ставится там, где вы стоите. Спутники: число и класс (пусто — доберманы, можно класс Муты или другого мутанта, «A|B» — случайно). Животное ходит с ботом, мутант на основе заражённого охраняет лагерь. Ночью боты сидят у костра, в дождь и выброс уходят под крышу.");
 	}
 
 	protected void BuildGear()
@@ -564,7 +567,7 @@ class MenuBots extends AdminHudSubMenu
 					color = ARGB(255, 140, 140, 150);
 				string label = "#" + c.Id + " " + c.Name + " · " + Cfg().FactionName(c.Faction) + " · " + c.Total() + " бот.";
 				if (c.Dogs > 0)
-					label += " + " + c.Dogs + " соб.";
+					label += " + " + c.Dogs + " спутн.";
 				if (c.Id == m_CampSel)
 					label = "► " + label;
 				m_Map.AddUserMark(c.Pos, label, color, CAMP_ICON);
@@ -718,6 +721,7 @@ class MenuBots extends AdminHudSubMenu
 		Put(m_EdSnipers, c.Snipers.ToString());
 		Put(m_EdHeavies, c.Heavies.ToString());
 		Put(m_EdDogs, c.Dogs.ToString());
+		Put(m_EdCompanion, c.Companion);
 		Put(m_EdRadius, Num(c.Radius));
 		Put(m_EdAggro, Num(c.Aggro));
 		Put(m_EdRespawn, c.RespawnMinutes.ToString());
@@ -758,6 +762,7 @@ class MenuBots extends AdminHudSubMenu
 		c.Snipers = IntOf(m_EdSnipers, 1);
 		c.Heavies = IntOf(m_EdHeavies, 1);
 		c.Dogs = IntOf(m_EdDogs, 1);
+		c.Companion = Val(m_EdCompanion);
 		c.Radius = FloatOf(m_EdRadius, 35);
 		c.Aggro = FloatOf(m_EdAggro, 70);
 		c.RespawnMinutes = IntOf(m_EdRespawn, 20);

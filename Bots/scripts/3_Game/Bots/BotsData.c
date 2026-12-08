@@ -94,7 +94,9 @@ class BotsCamp
 	int Riflemen = 4;
 	int Snipers = 1;
 	int Heavies = 1;             // heavy fighters (shotguns)
-	int Dogs = 1;                // dobermanns walking with the bots and attacking with them
+	int Dogs = 1;                // companions (dobermanns by default) walking with the bots and attacking with them
+	string Companion;            // their classes (comma, «a|b» = one of them); empty = dobermanns. An animal / mutant
+	                             // on an animal base walks with a handler; others (infected-based) guard the camp
 	int Grenadiers;              // not used any more (the grenadiers were removed); kept so old files load
 	int RespawnMinutes = 20;     // a killed bot comes back after this time (when no player is near)
 	bool Enabled = true;

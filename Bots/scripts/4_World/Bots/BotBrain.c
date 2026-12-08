@@ -382,6 +382,41 @@ class BotBrain : Managed
 			speed = 1;
 			if (BotsUtil.Dist2D(pos, m_Home) > m_Radius + 10)
 				speed = 2;       // back to the camp after a fight
+			LifeThink(dt, pos);
+			if (m_Life != LIFE_PATROL)
+			{
+				if (m_Life == LIFE_SHELTER)
+					speed = 2;   // out of the rain / the emission: hurrying
+				if (BotsUtil.Dist2D(pos, m_LifeSpot) < 1.0)
+				{
+					walking = false;
+					speed = 0;
+					m_Path.Clear();
+					if (m_Life == LIFE_FIRE)
+					{
+						// at the fire: facing it, sitting down
+						vector toFire = m_FirePos - pos;
+						wantYaw = toFire.VectorToAngles()[0];
+						turn = true;
+						if (m_SitFailed)
+							crouch = true;   // the game would not let him sit: squats by the fire
+						else if (Math.AbsFloat(BotsUtil.AngleDiff(wantYaw, m_Bot.GetOrientation()[0])) < 20)
+							SitDown();
+					}
+				}
+				else if (m_Path.Count() == 0 && m_LifeIn <= 0)
+				{
+					m_LifeIn = 3;
+					PlanPath(m_LifeSpot);
+				}
+			}
+		}
+		if (m_Sitting)
+		{
+			// sitting at the fire: nothing else (the emote holds the pose)
+			hic.OverrideRaise(HumanInputControllerOverrideType.ENABLED, false);
+			hic.OverrideMovementSpeed(HumanInputControllerOverrideType.ENABLED, 0);
+			return;
 		}
 
 		if (walking)
@@ -764,6 +799,9 @@ class BotBrain : Managed
 		if (PsiPhantom_Zombie.Cast(e))
 			return false;                // a psi phantom is the player's hallucination
 		#endif
+		ZombieBase campGuard = ZombieBase.Cast(e);
+		if (campGuard && campGuard.m_BotsFaction == m_Faction)
+			return false;                // our own companion
 		if (DayZInfected.Cast(e))
 			return true;
 		if (!DayZCreature.Cast(e))
@@ -790,6 +828,9 @@ class BotBrain : Managed
 		AnimalBase tDog = AnimalBase.Cast(t);
 		if (tDog && tDog.Bots_GetDog() && tDog.Bots_GetDog().m_Faction == m_Faction)
 			return false;                // our own camp's dog
+		ZombieBase tGuard = ZombieBase.Cast(t);
+		if (tGuard && tGuard.m_BotsFaction == m_Faction)
+			return false;                // our own camp's companion mutant
 		PlayerBase pb = PlayerBase.Cast(t);
 		if (pb)
 		{
@@ -924,6 +965,8 @@ class BotBrain : Managed
 			return;
 		if (m_Target == t)
 			return;
+		StandUp();
+		m_Life = LIFE_PATROL;
 		m_Target = t;
 		m_State = BotBrainState.COMBAT;
 		m_LastSeenPos = t.GetPosition();
@@ -1745,7 +1788,7 @@ class BotBrain : Managed
 
 	protected void TickWait(float dt)
 	{
-		if (m_State != BotBrainState.PATROL || m_Path.Count() > 0)
+		if (m_State != BotBrainState.PATROL || m_Path.Count() > 0 || m_Life != LIFE_PATROL)
 			return;
 		m_WaitIn -= dt;
 		if (m_WaitIn > 0)
@@ -3065,6 +3108,141 @@ class BotBrain : Managed
 		}
 	}
 
+	// ---------------------------------------------------------------- camp life: the fire at night, a roof in rain
+
+	static const int LIFE_PATROL = 0;
+	static const int LIFE_FIRE = 1;           // at night round the camp fire
+	static const int LIFE_SHELTER = 2;        // rain / an emission: under a roof
+	int m_Life;
+	float m_LifeIn;
+	float m_LifeCheckIn;
+	vector m_LifeSpot;
+	vector m_FirePos;
+	int m_Seat = -1;                          // the place round the fire (one of 12)
+	bool m_Sitting;
+	bool m_SitFailed;
+
+	// what the camp does now (checked every few seconds): shelter first, then the fire, else the patrol
+	protected void LifeThink(float dt, vector pos)
+	{
+		m_LifeIn -= dt;
+		m_LifeCheckIn -= dt;
+		if (m_LifeCheckIn > 0)
+			return;
+		m_LifeCheckIn = 5 + Math.RandomFloat(0, 1);
+		if (m_Seat < 0)
+			m_Seat = Math.RandomInt(0, 12);
+		int want = LIFE_PATROL;
+		vector spot;
+		BotsServer srv = BotsServer.Get();
+		if (BotsServer.WantShelter() && FindShelter(spot))
+		{
+			want = LIFE_SHELTER;
+		}
+		else if (m_Role != BotsRoleId.SNIPER && srv && srv.CampFire(m_CampId, m_FirePos))
+		{
+			// the sniper keeps watch; the others sit round the fire
+			want = LIFE_FIRE;
+			float ang = m_Seat * Math.PI2 / 12;
+			spot = m_FirePos + Vector(Math.Cos(ang) * 2.3, 0, Math.Sin(ang) * 2.3);
+			spot[1] = GetGame().SurfaceY(spot[0], spot[2]);
+		}
+		if (want == m_Life && (want == LIFE_PATROL || BotsUtil.Dist2D(spot, m_LifeSpot) < 2))
+			return;
+		StandUp();
+		m_Life = want;
+		m_LifeSpot = spot;
+		m_LifeIn = 0;
+		m_Path.Clear();
+		if (want == LIFE_PATROL)
+			m_WaitIn = Math.RandomFloat(1, 4);
+	}
+
+	protected void SitDown()
+	{
+		if (m_Sitting)
+			return;
+		EmoteManager em = m_Bot.GetEmoteManager();
+		if (!em || m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
+			return;
+		if (m_Bot.IsRaised())
+			return;                          // the weapon goes down first
+		m_Sitting = em.PlayEmote(EmoteConstants.ID_EMOTE_SITA);
+		if (!m_Sitting)
+			m_SitFailed = true;
+	}
+
+	protected void StandUp()
+	{
+		if (!m_Sitting)
+			return;
+		m_Sitting = false;
+		EmoteManager em = m_Bot.GetEmoteManager();
+		if (em)
+			em.Bots_StopEmote();
+	}
+
+	// the indoor places near the camp (one search a minute serves the whole camp): the middle of a building
+	// on the navmesh with a roof above, the bot's own one by its seat
+	static ref map<int, ref array<vector>> s_Shelters;
+	static ref map<int, float> s_ShelterAt;
+
+	protected bool FindShelter(out vector spot)
+	{
+		if (!s_Shelters)
+		{
+			s_Shelters = new map<int, ref array<vector>>();
+			s_ShelterAt = new map<int, float>();
+		}
+		float now = GetGame().GetTickTime();
+		array<vector> list;
+		float at;
+		if (!s_Shelters.Find(m_CampId, list) || !s_ShelterAt.Find(m_CampId, at) || now - at > 60)
+		{
+			list = ScanShelters();
+			s_Shelters.Set(m_CampId, list);
+			s_ShelterAt.Set(m_CampId, now);
+		}
+		if (list.Count() == 0)
+			return false;
+		vector c = list[m_Seat % list.Count()];
+		spot = c + Vector(Math.RandomFloat(-1.2, 1.2), 0, Math.RandomFloat(-1.2, 1.2));
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		vector onMesh;
+		if (world && world.SampleNavmeshPosition(spot, 1.5, s_Filter, onMesh))
+			spot = onMesh;
+		else
+			spot = c;
+		return true;
+	}
+
+	protected array<vector> ScanShelters()
+	{
+		array<vector> found = new array<vector>();
+		array<Object> objs = new array<Object>();
+		GetGame().GetObjectsAtPosition(m_Home, m_Radius + 60, objs, null);
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		int checkedHouses = 0;
+		foreach (Object o : objs)
+		{
+			Building b = Building.Cast(o);
+			if (!b || !b.IsBuilding())
+				continue;
+			checkedHouses++;
+			if (checkedHouses > 30 || found.Count() >= 6)
+				break;
+			vector c = b.GetPosition();
+			vector onMesh;
+			if (!world || !world.SampleNavmeshPosition(c, 4, s_Filter, onMesh))
+				continue;
+			// a roof right above (not just a wall next to it)
+			if (!SolidRay(onMesh + Vector(0, 1.0, 0), Vector(0, 1, 0), 15))
+				continue;
+			found.Insert(onMesh);
+		}
+		return found;
+	}
+
 	// ---- up over the edge of a platform / roof that has no real ladder
 
 	bool m_ClimbPlan;
@@ -3698,6 +3876,9 @@ class BotBrain : Managed
 		AnimalBase dog = AnimalBase.Cast(e);
 		if (dog && dog.Bots_GetDog())
 			return dog.Bots_GetDog().m_Faction == m_Faction;
+		ZombieBase guard = ZombieBase.Cast(e);
+		if (guard && guard.m_BotsFaction >= 0)
+			return guard.m_BotsFaction == m_Faction;
 		PlayerBase pb = PlayerBase.Cast(e);
 		if (!pb || pb == m_Bot)
 			return false;
