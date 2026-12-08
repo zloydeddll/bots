@@ -400,12 +400,9 @@ class BotsServer
 		Fireplace fp = Fireplace.Cast(st.Fire);
 		if (!fp)
 		{
-			vector pos = camp.Pos;
-			AIWorld world = GetGame().GetWorld().GetAIWorld();
-			vector onMesh;
-			if (world && BotBrain.s_Filter && world.SampleNavmeshPosition(pos, 6, BotBrain.s_Filter, onMesh))
-				pos = onMesh;
-			pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+			vector pos;
+			if (!FireSpot(camp, pos))
+				return;              // no open, flat place near the camp: no fire tonight
 			fp = Fireplace.Cast(GetGame().CreateObjectEx("Fireplace", pos, ECE_PLACE_ON_SURFACE));
 			if (!fp)
 				return;
@@ -421,6 +418,60 @@ class BotsServer
 			wood.SetQuantity(wood.GetQuantityMax());
 		fp.GetInventory().CreateAttachment("WoodenStick");
 		fp.StartFire(true);
+	}
+
+	// the place for the fire: the camp's centre or the nearest place round it under the open sky (nothing
+	// above: no roof, no platform, no tree), on flat ground the bots can walk to
+	protected bool FireSpot(BotsCamp camp, out vector spot)
+	{
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		array<float> radii = {0, 3, 6, 9, 13, 18, 24};
+		foreach (float r : radii)
+		{
+			int dirs = 8;
+			if (r == 0)
+				dirs = 1;
+			for (int k = 0; k < dirs; k++)
+			{
+				float ang = k * Math.PI2 / dirs;
+				vector p = camp.Pos + Vector(Math.Cos(ang) * r, 0, Math.Sin(ang) * r);
+				if (world && BotBrain.s_Filter)
+				{
+					vector onMesh;
+					if (!world.SampleNavmeshPosition(p, 2, BotBrain.s_Filter, onMesh))
+						continue;
+					p = onMesh;
+				}
+				float ground = GetGame().SurfaceY(p[0], p[2]);
+				if (Math.AbsFloat(p[1] - ground) > 0.4)
+					continue;        // on a floor / a platform, not on the ground
+				p[1] = ground;
+				if (GetGame().SurfaceGetNormal(p[0], p[2])[1] < 0.93)
+					continue;        // a slope
+				if (!OpenSky(p))
+					continue;
+				spot = p;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// nothing above the place (3 rays a little apart, up to 40 m)
+	protected bool OpenSky(vector p)
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			vector from = p + Vector(0.6 * (i - 1), 0.4, 0.3 * (i - 1));
+			vector to = from + Vector(0, 40, 0);
+			vector contact;
+			vector contactDir;
+			int component;
+			set<Object> hits = new set<Object>();
+			if (DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, null, false, false, ObjIntersectGeom, 0.0))
+				return false;
+		}
+		return true;
 	}
 
 	protected void PutOutFire(BotsCampState st)
