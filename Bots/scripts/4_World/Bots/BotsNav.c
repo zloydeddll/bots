@@ -49,9 +49,9 @@ class BotsNavGrid
 
 	// ---------------------------------------------------------------- building
 
-	void Start()
+	void NavStart()
 	{
-		if (Load())
+		if (NavLoad())
 		{
 			Ready = true;
 			Print("[Bots] walk map of camp " + CampId + " loaded: " + m_Y.Count() + " places");
@@ -61,16 +61,16 @@ class BotsNavGrid
 		m_Stage = 0;
 		m_Next = 0;
 		Print("[Bots] walk map of camp " + CampId + ": building (" + W + "x" + W + " m)...");
-		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Step, CALL_MS, true);
+		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(NavStep, CALL_MS, true);
 	}
 
-	void Stop()
+	void NavStop()
 	{
-		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).Remove(Step);
+		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).Remove(NavStep);
 		Busy = false;
 	}
 
-	protected void Step()
+	protected void NavStep()
 	{
 		if (m_Stage == 0)
 		{
@@ -100,15 +100,15 @@ class BotsNavGrid
 			m_Next = last;
 			if (m_Next >= m_Floors)
 			{
-				Stop();
+				NavStop();
 				Ready = true;
-				Save();
+				NavSave();
 				Print("[Bots] walk map of camp " + CampId + " built: " + m_Floors + " floor places, " + (m_Y.Count() - m_Floors) + " entries from the ground");
 			}
 		}
 	}
 
-	int Key(int ix, int iz)
+	int NavKey(int ix, int iz)
 	{
 		return (ix + R) * W + iz + R;
 	}
@@ -126,7 +126,7 @@ class BotsNavGrid
 		m_Y.Insert(y);
 		m_Ground.Insert(ground);
 		m_Adj.Insert(new array<int>());
-		int key = Key(ix, iz);
+		int key = NavKey(ix, iz);
 		array<int> col;
 		if (!m_Cols.Find(key, col))
 		{
@@ -157,13 +157,13 @@ class BotsNavGrid
 				return;
 			if (hits.Count() == 0)
 				return;                              // the ground itself
-			if (Solid(hits) && Headroom(contact))
+			if (NavSolid(hits) && NavHeadroom(contact))
 				AddNode(ix, iz, contact[1], false);
 			top = contact[1] - 0.25;                 // on down: a floor below this one
 		}
 	}
 
-	protected bool Solid(set<Object> hits)
+	protected bool NavSolid(set<Object> hits)
 	{
 		for (int i = 0; i < hits.Count(); i++)
 		{
@@ -178,14 +178,14 @@ class BotsNavGrid
 	}
 
 	// nothing solid from the floor up to a man's height
-	protected bool Headroom(vector at)
+	protected bool NavHeadroom(vector at)
 	{
 		vector from = at + Vector(0, 0.1, 0);
 		vector to = at + Vector(0, 1.7, 0);
-		return !Blocked(from, to);
+		return !NavBlocked(from, to);
 	}
 
-	protected bool Blocked(vector from, vector to)
+	protected bool NavBlocked(vector from, vector to)
 	{
 		vector contact;
 		vector contactDir;
@@ -195,10 +195,10 @@ class BotsNavGrid
 			return false;
 		if (hits.Count() == 0)
 			return true;                             // the ground
-		return Solid(hits);
+		return NavSolid(hits);
 	}
 
-	protected void Link(int a, int b, bool climb)
+	protected void NavJoin(int a, int b, bool climb)
 	{
 		int ta = b;
 		int tb = a;
@@ -228,7 +228,7 @@ class BotsNavGrid
 			else
 				nz--;
 			array<int> col;
-			if (m_Cols.Find(Key(nx, nz), col))
+			if (m_Cols.Find(NavKey(nx, nz), col))
 			{
 				foreach (int j : col)
 				{
@@ -245,9 +245,9 @@ class BotsNavGrid
 			if (drop > CLIMB_MAX || drop < -STEP_MAX)
 				continue;
 			vector groundPt = Vector(gx, gy, gz);
-			if (!Headroom(groundPt))
+			if (!NavHeadroom(groundPt))
 				continue;                            // under a deck: no entry there
-			int gk = Key(nx, nz);
+			int gk = NavKey(nx, nz);
 			int g;
 			if (!m_GroundAt.Find(gk, g))
 			{
@@ -269,9 +269,9 @@ class BotsNavGrid
 		if (ady <= STEP_MAX)
 		{
 			// a step: nothing (a wall, a railing) between at chest height
-			if (Blocked(pa + Vector(0, 1.1, 0), pb + Vector(0, 1.1, 0)))
+			if (NavBlocked(pa + Vector(0, 1.1, 0), pb + Vector(0, 1.1, 0)))
 				return;
-			Link(a, b, false);
+			NavJoin(a, b, false);
 			return;
 		}
 		// a climb: from the lower one up over the edge of the higher one (no railing on that edge)
@@ -284,14 +284,14 @@ class BotsNavGrid
 		}
 		vector edgeFrom = upper + Vector(0, 0.6, 0);
 		vector edgeTo = Vector(lower[0], upper[1] + 0.6, lower[2]);
-		if (Blocked(edgeFrom, edgeTo))
+		if (NavBlocked(edgeFrom, edgeTo))
 			return;
-		Link(a, b, true);
+		NavJoin(a, b, true);
 	}
 
 	// ---------------------------------------------------------------- file
 
-	protected void Save()
+	protected void NavSave()
 	{
 		if (!FileExist("$profile:Bots"))
 			MakeDirectory("$profile:Bots");
@@ -323,7 +323,7 @@ class BotsNavGrid
 		CloseFile(f);
 	}
 
-	protected bool Load()
+	protected bool NavLoad()
 	{
 		string path = FilePath();
 		if (!FileExist(path))
@@ -358,14 +358,14 @@ class BotsNavGrid
 				float y = parts[3].ToFloat() + Center[1];
 				int idx = AddNode(parts[1].ToInt(), parts[2].ToInt(), y, parts[4].ToInt() == 1);
 				if (m_Ground[idx])
-					m_GroundAt.Set(Key(m_IX[idx], m_IZ[idx]), idx);
+					m_GroundAt.Set(NavKey(m_IX[idx], m_IZ[idx]), idx);
 			}
 			else if ((kind == "w" || kind == "c") && parts.Count() >= 3)
 			{
 				int a = parts[1].ToInt();
 				int b = parts[2].ToInt();
 				if (a >= 0 && b >= 0 && a < m_Y.Count() && b < m_Y.Count())
-					Link(a, b, kind == "c");
+					NavJoin(a, b, kind == "c");
 			}
 		}
 		CloseFile(f);
@@ -398,7 +398,7 @@ class BotsNavGrid
 			for (int dz = -1; dz <= 1; dz++)
 			{
 				array<int> col;
-				if (!m_Cols.Find(Key(cx + dx, cz + dz), col))
+				if (!m_Cols.Find(NavKey(cx + dx, cz + dz), col))
 					continue;
 				foreach (int i : col)
 				{

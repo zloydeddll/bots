@@ -329,7 +329,7 @@ class BotsServer
 				bool same = vector.Distance(nav.Center, camp.Pos) < 1.0 && nav.R == Math.Round(want);
 				if (same)
 					continue;
-				nav.Stop();
+				nav.NavStop();
 				m_Nav.Remove(camp.Id);
 				continue;                        // a new one from the next second on
 			}
@@ -337,7 +337,7 @@ class BotsServer
 				continue;
 			nav = new BotsNavGrid(camp.Id, camp.Pos, want);
 			m_Nav.Set(camp.Id, nav);
-			nav.Start();
+			nav.NavStart();
 			if (nav.Busy)
 				busy = true;
 		}
