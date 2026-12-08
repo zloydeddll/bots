@@ -2643,7 +2643,10 @@ class BotBrain : Managed
 		vector foeEye = foeAt + Vector(0, 1.5, 0);
 		for (int k = 0; k < 6; k++)
 		{
-			float deg = 60 + (k % 3) * 20;
+			int step = k;
+			if (step >= 3)
+				step = step - 3;
+			float deg = 60 + step * 20;
 			if (k == 3)
 				sideSign = -sideSign;              // that side is no good: the other one
 			float a = baseAng + sideSign * deg * Math.DEG2RAD;
