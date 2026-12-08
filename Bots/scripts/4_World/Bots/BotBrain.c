@@ -529,8 +529,9 @@ class BotBrain : Managed
 		line += " raiseDone=" + B(m_Bot.IsWeaponRaiseCompleted()) + " cmd " + m_Bot.GetCurrentCommandID() + " speed " + speed;
 		line += " moveCmd=" + B(m_Bot.GetCommand_Move() != null) + " aimCmd=" + B(BotsAimCommand.Cast(m_Bot.GetCommand_Script()) != null) + " stance " + m_StanceIdx;
 		line += " tactic " + m_Tactic + " crouched=" + B(m_Crouched) + " hp " + Math.Round(m_Bot.GetHealth("", "Health"));
-		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber + " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn + " rounds " + m_MagLeft + "/" + m_Capacity + " above=" + B(m_Above) + " ladder " + m_LadderIdx + " low " + m_LowStance;
-
+		line += " aimErr " + Math.Round(m_AimErrYaw) + "/" + Math.Round(m_AimErrPitch) + " hands " + wpnName + chamber;
+		line += " fireIn " + m_FireIn + " reloadIn " + m_ReloadIn + " rounds " + m_MagLeft + "/" + m_Capacity;
+		line += " above=" + B(m_Above) + " ladder " + m_LadderIdx + " low " + m_LowStance;
 		Print(line);
 	}
 
