@@ -539,7 +539,7 @@ class BotBrain : Managed
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (m_Above && m_State == BotBrainState.COMBAT && m_ClimbWait <= 0 && TryClimb(wantYaw))
+						else if (m_Above && m_State == BotBrainState.COMBAT && m_ClimbWait <= 0 && TryClimb(m_Bot.GetOrientation()[0]))
 							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
 						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
 						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
@@ -3285,13 +3285,17 @@ class BotBrain : Managed
 			return false;
 		vector tp = m_Target.GetPosition();
 		int now = GetGame().GetTime();
-		if (!s_RampWay || vector.Distance(tp, s_RampAt) > 3 || now - s_RampTime > 30000)
+		bool stale = !s_RampWay || vector.Distance(tp, s_RampAt) > 3 || now - s_RampTime > 30000;
+		if (stale && now - s_RampTime > 5000)
 		{
+			// (one scan in 5 s at most for the whole server: it is some hundreds of rays)
 			s_RampAt = tp;
 			s_RampTime = now;
 			s_RampWay = new array<vector>();
-			ScanRamp(tp, s_RampWay);
+			ScanRamp(tp, m_Bot.GetPosition()[1], s_RampWay);
 		}
+		if (!s_RampWay)
+			return false;
 		if (s_RampWay.Count() < 2)
 			return false;
 		vector foot = s_RampWay[0];
@@ -3309,8 +3313,12 @@ class BotBrain : Managed
 		return true;
 	}
 
-	protected void ScanRamp(vector start, array<vector> way)
+	// downward ways first (a ramp is followed down to its foot before the rest of a big floor is felt);
+	// the way ends where the floor is at the bot's own level or on the ground (a ramp into the water too)
+	protected void ScanRamp(vector start, float lowY, array<vector> way)
 	{
+		array<int> open = new array<int>();
+		open.Insert(0);
 		array<vector> cells = new array<vector>();
 		array<int> parent = new array<int>();
 		array<int> gx = new array<int>();
@@ -3324,14 +3332,16 @@ class BotBrain : Managed
 		array<int> dx = {1, -1, 0, 0};
 		array<int> dz = {0, 0, 1, -1};
 		int head = 0;
-		while (head < cells.Count() && cells.Count() < 300)
+		while (open.Count() > 0 && cells.Count() < 1000)
 		{
+			head = open[0];
+			open.RemoveOrdered(0);
 			vector cur = cells[head];
 			for (int n = 0; n < 4; n++)
 			{
 				int nx = gx[head] + dx[n];
 				int nz = gz[head] + dz[n];
-				if (nx < -25 || nx > 25 || nz < -25 || nz > 25)
+				if (nx < -40 || nx > 40 || nz < -40 || nz > 40)
 					continue;
 				int key = (nx + 50) * 200 + nz + 50;
 				if (seen.Contains(key))
@@ -3340,11 +3350,14 @@ class BotBrain : Managed
 				float x = start[0] + nx;
 				float z = start[2] + nz;
 				float fy;
-				if (!FloorAt(x, z, cur[1] + 0.9, cur[1] - 0.9, fy))
+				if (!FloorAt(x, z, cur[1] + 1.0, cur[1] - 1.1, fy))
 					continue;
 				float rise = fy - cur[1];
-				if (Math.AbsFloat(rise) > 0.75)
+				if (Math.AbsFloat(rise) > 0.9)
 					continue;
+				vector feet = Vector(x, fy + 0.1, z);
+				if (SolidRay(feet, Vector(0, 1, 0), 1.6))
+					continue;                    // no room to stand (a beam under the deck, seen through a gap)
 				vector stepDir = Vector(dx[n], 0, dz[n]);
 				vector chest = cur + Vector(0, 1.1, 0);
 				if (SolidRay(chest, stepDir, 1.0))
@@ -3353,8 +3366,14 @@ class BotBrain : Managed
 				parent.Insert(head);
 				gx.Insert(nx);
 				gz.Insert(nz);
+				int added = cells.Count() - 1;
+				if (rise < -0.15)
+					open.InsertAt(added, 0);         // going down: on along it first
+				else
+					open.Insert(added);
 				float overGround = fy - GetGame().SurfaceY(x, z);
-				if (overGround > 0.35)
+				float overLow = fy - lowY;
+				if (overGround > 0.35 && overLow > 0.6)
 					continue;
 				// down on the ground: the way from here up to him
 				int at = cells.Count() - 1;
@@ -3366,7 +3385,6 @@ class BotBrain : Managed
 				Print("[Bots] way up found by rays: " + way.Count() + " steps, foot " + way[0] + ", to " + start);
 				return;
 			}
-			head++;
 		}
 		Print("[Bots] no walkable way up by rays round " + start + " (" + cells.Count() + " floor cells)");
 	}
