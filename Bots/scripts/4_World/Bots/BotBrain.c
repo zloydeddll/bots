@@ -1202,7 +1202,12 @@ class BotBrain : Managed
 			return false;
 		if (!CanSeeView(t))
 			return false;
-		if (BuildingBetween(t))
+		if (BuildingBetween(t, AimPoint(t)))
+			return false;
+		// a second line, to his chest / hips: through the gaps of a plank wall one ray gets through,
+		// two hardly ever (no «seeing» him through a wall)
+		vector second = t.GetPosition() + Vector(0, 1.0, 0);
+		if (BuildingBetween(t, second))
 			return false;
 		return !BushBetween(t);
 	}
@@ -1273,9 +1278,8 @@ class BotBrain : Managed
 		return SolidHit(chest, EyePos(), null, contact);
 	}
 
-	protected bool BuildingBetween(EntityAI t)
+	protected bool BuildingBetween(EntityAI t, vector to)
 	{
-		vector to = AimPoint(t);
 		vector from = EyePos();
 		vector dir = vector.Direction(from, to).Normalized();
 		from = from + dir * 0.05;   // from the eyes (0.4 m ahead was already behind a wall the bot leans on)
@@ -1295,6 +1299,8 @@ class BotBrain : Managed
 				return true;                     // solid all the way through 25 cm: a wall
 			if (vector.Distance(back, contact) > 0.06)
 				return true;
+			if (!GlassLike(m_SolidObj, contact))
+				return true;                     // a thin sheet of metal / a plank: no glass
 			from = contact + dir * 0.1;          // thin glass: looks on through it
 		}
 		return true;
@@ -1325,6 +1331,7 @@ class BotBrain : Managed
 				if (o.IsMan() || DayZCreature.Cast(o) || o.IsInherited(ItemBase) || o.IsTransport() || o.IsBush())
 					continue;
 				solid = true;
+				m_SolidObj = o;
 			}
 			if (solid)
 				return true;
@@ -4690,7 +4697,34 @@ class BotBrain : Managed
 		vector back;
 		if (!SolidHit(contact + dir * 0.25, contact - dir * 0.02, null, back))
 			return false;
-		return vector.Distance(back, contact) <= 0.06;
+		if (vector.Distance(back, contact) > 0.06)
+			return false;
+		return GlassLike(m_SolidObj, contact);   // a thin sheet of metal / a plank is still a wall
+	}
+
+	Object m_SolidObj;                        // what the last SolidHit ran into
+
+	// thin and see-through: a window of a brick / concrete house (a shed, a hut, a deck of planks,
+	// sheet metal are walls even where they are thin)
+	protected bool GlassLike(Object o, vector at)
+	{
+		if (!o)
+			return false;
+		string surf = ImpactSurface(o, at);
+		if (surf == "Hit_Glass")
+			return true;
+		if (surf != "Hit_Concrete" && surf != "Hit_Mud_Brick")
+			return false;
+		// only the windows of real houses (an unknown object, e.g. a platform of a map, is no glass)
+		string name = o.GetType();
+		name.ToLower();
+		array<string> houses = {"house", "city_", "village", "office", "shop", "school", "hospital", "apartment", "flat", "hotel", "church", "police", "station", "barrack", "tenement", "kbase", "pub"};
+		foreach (string h : houses)
+		{
+			if (name.Contains(h))
+				return true;
+		}
+		return false;
 	}
 
 	// where the bullet lands on the body: mostly the chest, sometimes the head (more often for a good shot)
