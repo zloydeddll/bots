@@ -3451,7 +3451,11 @@ class BotBrain : Managed
 	// along the way up: a new path when he moved, given up when it does not get closer for 8 s
 	protected void NavUpStep(float dt, vector pos)
 	{
-		float left = vector.Distance(pos, m_NavUpGoal);
+		// progress along the way (not straight distance to him: the foot of a ramp can be farther off
+		// than where the bot stands, and walking there is progress)
+		float left = PathLength(pos, m_Path, m_PathIdx);
+		if (m_Path.Count() == 0)
+			left = vector.Distance(pos, m_NavUpGoal);
 		if (left < m_NavUpBest - 0.5)
 		{
 			m_NavUpBest = left;
@@ -3474,7 +3478,7 @@ class BotBrain : Managed
 		{
 			m_ReplanIn = 3;
 			if (FindNavWayUp() || FindRampWayUp())
-				m_NavUpBest = vector.Distance(pos, m_NavUpGoal);
+				m_NavUpBest = PathLength(pos, m_Path, m_PathIdx);
 		}
 	}
 
@@ -3491,7 +3495,7 @@ class BotBrain : Managed
 		{
 			m_NavUp = true;
 			m_NavUpStall = 0;
-			m_NavUpBest = vector.Distance(m_Bot.GetPosition(), m_NavUpGoal);
+			m_NavUpBest = PathLength(m_Bot.GetPosition(), m_Path, m_PathIdx);
 			m_Probe = false;
 			m_ChaseHold = 0;
 			if (m_Tactic != BotTactic.HIDE)
