@@ -312,15 +312,25 @@ class BotBrain : Managed
 				// round the foot of his platform, into its beams and ladders: where the game lets a player climb,
 				// the bot climbs too (the walk climbs whatever blocks the way, see Blocked / TryClimb below)
 				m_ProbeFor -= dt;
-				if (m_ProbeFor <= 0)
+				if (m_ProbeFor <= 0 && m_Role != BotsRoleId.HEAVY)
 				{
 					m_Probe = false;
 					m_ProbeCool = 30;
 				}
 				walking = true;
 				speed = 1;
+				float probeR = 2.2;
+				if (m_Role == BotsRoleId.HEAVY && m_Target)
+				{
+					// the heavy: straight at him, running, right under him and round and round there
+					probeR = 1.2;
+					m_ProbeCenter = m_Target.GetPosition();
+					speed = 2;
+					if (BotsUtil.Dist2D(pos, m_ProbeCenter) > 6)
+						speed = 3;
+				}
 				float pa = m_ProbeIdx * Math.PI2 / 8;
-				vector pg = m_ProbeCenter + Vector(Math.Cos(pa) * 2.2, 0, Math.Sin(pa) * 2.2);
+				vector pg = m_ProbeCenter + Vector(Math.Cos(pa) * probeR, 0, Math.Sin(pa) * probeR);
 				pg[1] = GetGame().SurfaceY(pg[0], pg[2]);
 				if (BotsUtil.Dist2D(pos, pg) < 1.0)
 				{
@@ -1434,7 +1444,7 @@ class BotBrain : Managed
 				m_HoldBlind += dt;
 			float blindMax = 12;
 			if (m_Perched)
-				blindMax = 45;                // up on a high place: keeps it a good while
+				blindMax = 100000;            // up on a high place: stays there (no walking off the edge)
 			if (m_HoldBlind > blindMax)
 			{
 				m_Tactic = BotTactic.NONE;    // nothing to see from here: another position
@@ -1473,8 +1483,10 @@ class BotBrain : Managed
 		m_TacticIn = 5;
 		if (m_Role == BotsRoleId.HEAVY)
 		{
-			// the heavy closes in to his shotgun's distance, cover to cover
+			// the heavy closes in to his shotgun's distance, cover to cover (an enemy up high: straight at him)
 			m_TacticIn = 3;
+			if (m_Above)
+				return;
 			if (foeDist > 12 && FindAdvance(place))
 				GoTo(place, BotTactic.COVER);
 			return;
@@ -3445,8 +3457,14 @@ class BotBrain : Managed
 		m_StanceIdx = -1;
 		if (m_ClimbForSniper)
 		{
+			// a step in from the edge (not standing on the very edge), then holds the place
 			m_Perched = true;
-			Arrive(BotTactic.HOLD);
+			vector inward = m_ClimbTop - m_ClimbFoot;
+			inward[1] = 0;
+			inward.Normalize();
+			vector inner = m_ClimbTop + inward * 1.2;
+			inner[1] = m_ClimbTop[1];
+			GoTo(inner, BotTactic.HOLD);
 		}
 		m_ClimbForSniper = false;
 	}
