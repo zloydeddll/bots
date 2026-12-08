@@ -2304,6 +2304,8 @@ class BotBrain : Managed
 		float foeDist = vector.Distance(pos, foePos);
 		if (foeDist < 6 || foeDist > 32)
 			return;
+		if (foePos[1] - pos[1] > 1.5)
+			return;                      // up on a platform / a floor above: no throwing upwards (it falls back)
 		if (m_Tactic == BotTactic.MOVE || m_Tactic == BotTactic.HIDE)
 			return;
 		bool hidden = !m_Sees && m_SinceSeen > 3;
