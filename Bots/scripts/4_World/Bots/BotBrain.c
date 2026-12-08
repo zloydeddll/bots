@@ -371,7 +371,7 @@ class BotBrain : Managed
 				turn = true;
 				m_Path.Clear();
 			}
-			else if (m_Role != BotsRoleId.SNIPER && BotsUtil.Dist2D(pos, ChaseGoal()) > 2)
+			else if (m_Role != BotsRoleId.SNIPER && !m_Searching && BotsUtil.Dist2D(pos, ChaseGoal()) > 2)
 			{
 				ChaseProgress(dt, pos);
 				// run where it was seen last, along the navmesh, each to his own side of it (no crowd);
@@ -417,6 +417,14 @@ class BotBrain : Managed
 					speed = 1;          // far ahead of the others: slower, so the group stays together
 					raise = true;
 				}
+			}
+			else if (m_Role != BotsRoleId.SNIPER && !m_Sees && !m_Above)
+			{
+				// where he was seen last and he is gone: combing the place round it, the gun up
+				SearchStep(dt, pos);
+				walking = true;
+				speed = 1;
+				raise = true;
 			}
 			else if (m_Sees)
 			{
@@ -571,6 +579,8 @@ class BotBrain : Managed
 		else
 			m_RaiseHold -= dt;
 		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone;   // sprinting / crawling: the gun down
+		if (m_ReloadIn >= 0 && m_State == BotBrainState.COMBAT && !walking)
+			crouch = true;            // reloading: down on one knee, a smaller target
 		bool aimPose = AimPose(raise && speed == 0 && !walking, crouch, dt);
 		if (!aimPose)
 			ApplyStance(crouch, raise, dt, prone);   // the aim command holds the pose itself
@@ -723,6 +733,11 @@ class BotBrain : Managed
 				{
 					m_LastSeenPos = m_Target.GetPosition();
 					m_SinceSeen = 0;
+					m_Searching = false;
+				}
+				else
+				{
+					ShareIntel();
 				}
 				// up on a platform / roof: right under him (through the gaps of the floor) no standing and aiming
 				// upwards - a way up to him, or a place farther off where he can really be shot
@@ -1029,6 +1044,9 @@ class BotBrain : Managed
 		// each bot runs to its own side of the enemy, not all into one point
 		// its place in the group's line: to the side (left / right) and a bit behind (all from one side)
 		m_ChaseOffset = Vector(Math.RandomFloat(-4, 4), 0, Math.RandomFloat(0, 3));
+		m_Searching = false;
+		m_Flanking = false;
+		m_FlankIn = Math.RandomFloat(6, 12);
 		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
 		if (m_Tactic != BotTactic.HIDE && !(m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE))
 		{
@@ -1084,6 +1102,8 @@ class BotBrain : Managed
 		ClearLadder();
 		m_Probe = false;
 		m_NavUp = false;
+		m_Searching = false;
+		m_Flanking = false;
 		m_Above = false;
 		m_ClimbPlan = false;
 		m_Tactic = BotTactic.NONE;
@@ -1335,6 +1355,7 @@ class BotBrain : Managed
 	protected void Tactics(float dt, vector pos)
 	{
 		m_TacticIn -= dt;
+		m_FlankIn -= dt;
 		float maxHp = m_Bot.GetMaxHealth("", "Health");
 		float hp = m_Bot.GetHealth("", "Health");
 		float frac = 1;
@@ -1511,6 +1532,18 @@ class BotBrain : Managed
 			if (foeDist > 12 && FindAdvance(place))
 				GoTo(place, BotTactic.COVER);
 			return;
+		}
+		m_Flanking = false;
+		if (!m_Sees && !m_Above && m_SinceSeen > 4 && m_FlankIn <= 0 && foeDist > 12 && foeDist < 80 && Flankers() < 1)
+		{
+			// he sits behind his cover: one of the riflemen goes round to his side, the others keep him busy
+			m_FlankIn = Math.RandomFloat(20, 30);
+			if (FindFlank(place))
+			{
+				m_Flanking = true;
+				GoTo(place, BotTactic.HOLD);
+				return;
+			}
 		}
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
@@ -2534,6 +2567,124 @@ class BotBrain : Managed
 				return true;
 		}
 		return false;
+	}
+
+	// ---------------------------------------------------------------- group: what the others see, flanking, searching
+
+	bool m_Searching;                         // at his last place and he is gone: combing round it
+	float m_SearchFor;
+	bool m_Flanking;                          // going round to his side
+	float m_FlankIn;
+	float m_IntelIn;
+
+	// a camp mate sees him right now: his place is known to all of them (they run where he really is,
+	// not where each of them last saw him). Once a second at most
+	protected void ShareIntel()
+	{
+		m_IntelIn -= THINK_TIME;
+		if (m_IntelIn > 0)
+			return;
+		m_IntelIn = 1;
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return;
+		array<PlayerBase> all = srv.AliveBots();
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (!mb || mb.m_CampId != m_CampId || mb.m_Target != m_Target || !mb.m_Sees)
+				continue;
+			m_LastSeenPos = mb.m_LastSeenPos;
+			m_SinceSeen = Math.Min(m_SinceSeen, 2);
+			m_Searching = false;
+			return;
+		}
+	}
+
+	// how many of the camp go round to his side right now
+	protected int Flankers()
+	{
+		int n = 0;
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return 0;
+		array<PlayerBase> all = srv.AliveBots();
+		for (int i = 0; i < all.Count(); i++)
+		{
+			PlayerBase mate = all.Get(i);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain mb = mate.Bots_GetBrain();
+			if (mb && mb.m_CampId == m_CampId && mb.m_Flanking)
+				n++;
+		}
+		return n;
+	}
+
+	// a place to his side (60-100 degrees off the line from us to him), 15-35 m from him, on the navmesh,
+	// with a view of where he was; six tries at most
+	protected bool FindFlank(out vector spot)
+	{
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		if (!world)
+			return false;
+		vector pos = m_Bot.GetPosition();
+		vector foeAt = m_LastSeenPos;
+		vector back = pos - foeAt;
+		back[1] = 0;
+		float r = Math.Clamp(back.Length(), 15, 35);
+		float baseAng = Math.Atan2(back[2], back[0]);
+		float sideSign = 1;
+		if (m_ChaseOffset[0] < 0)
+			sideSign = -1;
+		vector foeEye = foeAt + Vector(0, 1.5, 0);
+		for (int k = 0; k < 6; k++)
+		{
+			float deg = 60 + (k % 3) * 20;
+			if (k == 3)
+				sideSign = -sideSign;              // that side is no good: the other one
+			float a = baseAng + sideSign * deg * Math.DEG2RAD;
+			vector cand = foeAt + Vector(Math.Cos(a) * r, 0, Math.Sin(a) * r);
+			cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+			vector onMesh;
+			if (!world.SampleNavmeshPosition(cand, 3, s_Filter, onMesh))
+				continue;
+			if (MateNear(onMesh, 4))
+				continue;
+			vector candEye = onMesh + Vector(0, 1.5, 0);
+			if (Blocks(candEye, foeEye))
+				continue;
+			spot = onMesh;
+			return true;
+		}
+		return false;
+	}
+
+	// combing the place where he vanished: a point 4-12 m round it on the navmesh, then the next one
+	protected void SearchStep(float dt, vector pos)
+	{
+		if (!m_Searching)
+		{
+			m_Searching = true;
+			m_SearchFor = 0;
+			m_Path.Clear();
+		}
+		m_SearchFor -= dt;
+		if (m_SearchFor > 0 && m_Path.Count() > 0)
+			return;
+		m_SearchFor = 8;
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		float a = Math.RandomFloat(0, Math.PI2);
+		float d = Math.RandomFloat(4, 12);
+		vector cand = m_LastSeenPos + Vector(Math.Cos(a) * d, 0, Math.Sin(a) * d);
+		cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
+		vector onMesh;
+		if (world && world.SampleNavmeshPosition(cand, 3, s_Filter, onMesh))
+			cand = onMesh;
+		PlanPath(cand);
 	}
 
 	// ---------------------------------------------------------------- pushing as a group
