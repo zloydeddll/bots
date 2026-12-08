@@ -186,6 +186,13 @@ class BotBrain : Managed
 		bool raise = false;
 		m_AtStep = false;
 		vector pos = m_Bot.GetPosition();
+		m_UpBit = false;
+		if (m_State == BotBrainState.COMBAT && m_Target)
+		{
+			float upBy = m_Target.GetPosition()[1] - pos[1];
+			float upDist = BotsUtil.Dist2D(pos, m_Target.GetPosition());
+			m_UpBit = upBy > 0.5 && upDist < 25;   // he stands higher close by (a deck, a step, a platform)
+		}
 		float wantYaw = m_Bot.GetOrientation()[0];
 		bool turn = false;
 		float wantPitch = 0;
@@ -532,7 +539,13 @@ class BotBrain : Managed
 				wantYaw = KeepApart(pos, toWp.VectorToAngles()[0], dt);
 				turn = true;
 				// on the way up, at the foot of a step to climb: against it, no walking round it
-				m_AtStep = m_NavUp && toWp[1] > 0.8 && BotsUtil.Dist2D(pos, wp) < 2.0;
+				bool stepUp = m_NavUp && toWp[1] > 0.8 && BotsUtil.Dist2D(pos, wp) < 2.0;
+				if (!stepUp && m_StepAhead)
+					stepUp = true;                   // he is a step higher and something is right ahead: climb it
+				m_StepFor += dt;
+				if (!stepUp)
+					m_StepFor = 0;
+				m_AtStep = stepUp && m_StepFor < 6;  // (6 s at it at most: then round it, as before)
 				if (m_AtStep)
 					wantYaw = toWp.VectorToAngles()[0];
 				// a wall / fence right ahead: walk round it
@@ -540,11 +553,14 @@ class BotBrain : Managed
 				if (m_FeelIn <= 0)
 				{
 					m_FeelIn = 0.25;
+					m_StepAhead = false;
+					if (m_UpBit && m_Target && BotsUtil.Dist2D(pos, m_Target.GetPosition()) < 8)
+						m_StepAhead = Blocked(wantYaw);
 					if (m_AvoidFor <= 0 && m_DoorWait <= 0)
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (m_Above && m_State == BotBrainState.COMBAT && m_ClimbWait <= 0 && TryClimb(m_Bot.GetOrientation()[0]))
+						else if (m_UpBit && m_ClimbWait <= 0 && TryClimb(m_Bot.GetOrientation()[0]))
 							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
 						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
 						else if (m_AtStep)
@@ -3049,6 +3065,11 @@ class BotBrain : Managed
 	{
 		if (m_ClimbWait > 0)
 			return false;
+		// only facing the obstacle (the test looks straight ahead): turning first, the test as soon as
+		// he faces it (no 2 s wait for a test that could not work)
+		float off = BotsUtil.AngleDiff(yaw, m_Bot.GetOrientation()[0]);
+		if (Math.AbsFloat(off) > 30)
+			return false;
 		m_ClimbWait = 2;
 		m_ClimbTests++;
 		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE || m_Bot.IsSwimming())
@@ -3056,13 +3077,7 @@ class BotBrain : Managed
 			ClimbNote("not walking (cmd " + m_Bot.GetCurrentCommandID() + " swim " + B(m_Bot.IsSwimming()) + ")");
 			return false;
 		}
-		// only facing the obstacle (the test looks straight ahead)
-		float off = BotsUtil.AngleDiff(yaw, m_Bot.GetOrientation()[0]);
-		if (Math.AbsFloat(off) > 30)
-		{
-			ClimbNote("not facing it (" + Math.Round(off) + " deg)");
-			return false;
-		}
+
 		SHumanCommandClimbSettings hcls = m_Bot.GetDayZPlayerType().CommandClimbSettingsW();
 		hcls.m_fFwMaxDistance = 2.0;
 		hcls.m_fBackwardsCheckDist = 0;
@@ -3097,6 +3112,9 @@ class BotBrain : Managed
 	int m_ClimbTests;
 	string m_ClimbLast = "-";
 	bool m_AtStep;
+	bool m_UpBit;
+	bool m_StepAhead;
+	float m_StepFor;
 
 	// what the last climb test said (in the diag line; printed while the enemy is up high)
 	protected void ClimbNote(string text)
@@ -3363,7 +3381,7 @@ class BotBrain : Managed
 				float fy;
 				// a step down of up to 2.5 m counts too: the bot climbs it back up, as a player does
 				// (onto a lower deck / beam first, then on up to the platform)
-				if (!FloorAt(x, z, cur[1] + 1.0, cur[1] - 2.5, fy))
+				if (!FloorAtWide(x, z, cur[1] + 1.0, cur[1] - 2.5, fy))
 					continue;
 				float rise = fy - cur[1];
 				if (rise > 0.9)
@@ -3778,6 +3796,35 @@ class BotBrain : Managed
 		}
 		y = contact[1];
 		return true;
+	}
+
+	// the floor of a deck with gaps between its planks: five rays (the middle and 0.35 m round it),
+	// the highest floor any of them hits (a ray through a gap does not make a hole)
+	protected bool FloorAtWide(float x, float z, float yTop, float yBottom, out float y)
+	{
+		bool found = false;
+		float best = -100000;
+		for (int i = 0; i < 5; i++)
+		{
+			float ox = 0;
+			float oz = 0;
+			if (i == 1)
+				ox = 0.35;
+			else if (i == 2)
+				ox = -0.35;
+			else if (i == 3)
+				oz = 0.35;
+			else if (i == 4)
+				oz = -0.35;
+			float h;
+			if (!FloorAt(x + ox, z + oz, yTop, yBottom, h))
+				continue;
+			if (h > best)
+				best = h;
+			found = true;
+		}
+		y = best;
+		return found;
 	}
 
 	// a place at the edge of the floor the point «at» is on: on the floor (top), with open ground 1 m out
