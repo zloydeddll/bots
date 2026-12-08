@@ -637,8 +637,10 @@ class BotBrain : Managed
 	protected void Diag(float dt, bool raise, float speed)
 	{
 		m_DiagIn -= dt;
-		if (m_DiagIn > 0 || s_DiagLines >= 80)
+		if (m_DiagIn > 0 || s_DiagLines >= 700)
 			return;
+		if (m_State != BotBrainState.COMBAT && s_DiagLines >= 30)
+			return;                              // (the lines are kept for the fights)
 		m_DiagIn = 4;
 		bool near = m_State == BotBrainState.COMBAT;
 		float nearest = -1;
@@ -3291,6 +3293,12 @@ class BotBrain : Managed
 		if (!climbRes.m_bIsClimb && !climbRes.m_bIsClimbOver)
 		{
 			ClimbNote("game test: nothing to climb ahead (h " + climbRes.m_fClimbHeight + ")");
+			if (m_AtStep && m_NavUp)
+			{
+				m_StepFails++;
+				if (m_StepFails >= 2)
+					CutStep();
+			}
 			return false;
 		}
 		int climbType = -1;
@@ -3306,6 +3314,7 @@ class BotBrain : Managed
 			return false;
 		}
 		ClimbNote("CLIMB type " + climbType + " h " + climbRes.m_fClimbHeight);
+		m_StepFails = 0;
 		m_Bot.StartCommand_Climb(climbRes, climbType);
 		m_Bot.StopHandEvent();
 		m_StanceIdx = -1;
@@ -3587,7 +3596,35 @@ class BotBrain : Managed
 		m_PathGoal = goal;
 		m_ReplanIn = 3;
 		m_NavUpGoal = goal;
+		Print("[Bots] camp " + m_CampId + " role " + m_Role + ": way by the map from " + me + ", " + way.Count() + " map points, first " + way[0] + ", on deck " + B(onFloor));
 		return true;
+	}
+
+	int m_StepFails;
+
+	// the map says «climb here», the game says no (twice): that link goes out of the map for good,
+	// and a new way at once
+	protected void CutStep()
+	{
+		m_StepFails = 0;
+		BotsServer srv = BotsServer.Get();
+		if (!srv || m_PathIdx >= m_Path.Count())
+			return;
+		BotsNavGrid nav = srv.Nav(m_CampId);
+		if (!nav)
+			return;
+		int low = nav.NodeAt(m_Bot.GetPosition());
+		int high = nav.NodeAt(m_Path[m_PathIdx]);
+		if (low < 0 || high < 0 || low == high)
+			return;
+		nav.NavCut(low, high);
+		Print("[Bots] walk map of camp " + m_CampId + ": no climb at " + m_Bot.GetPosition() + " up to " + m_Path[m_PathIdx] + ", taken out");
+		m_UpSearchIn = 0;
+		if (FindNavWayUp() || FindRampWayUp())
+		{
+			m_NavUpBest = PathLength(m_Bot.GetPosition(), m_Path, m_PathIdx);
+			m_NavUpStall = 0;
+		}
 	}
 
 	protected void ScanRamp(vector start, float lowY, array<vector> way)
@@ -3688,6 +3725,7 @@ class BotBrain : Managed
 		{
 			m_NavUp = false;
 			m_NavUpCool = 40;
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": way up given up at " + m_Bot.GetPosition() + " (stuck " + Math.Round(m_NavUpStall) + " s, path " + m_PathIdx + "/" + m_Path.Count() + ")");
 			m_UpSearchIn = 0;                    // the other ways up (ladder, edge, round the foot)
 			m_Path.Clear();
 			return;
