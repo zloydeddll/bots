@@ -192,6 +192,7 @@ class BotBrain : Managed
 		bool raise = false;
 		m_AtStep = false;
 		vector pos = m_Bot.GetPosition();
+		float aboveGround = pos[1] - GetGame().SurfaceY(pos[0], pos[2]);
 		m_UpBit = false;
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
@@ -209,13 +210,23 @@ class BotBrain : Managed
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
 			m_Suppressing = false;
-			PlayerBase leader = SquadLeader(pos);
+			m_LeaderCheckIn -= dt;
+			if (m_LeaderCheckIn <= 0)
+			{
+				m_SquadLeader = SquadLeader(pos);
+				m_LeaderCheckIn = 0.4;
+			}
+			PlayerBase leader = m_SquadLeader;
 			bool follow = false;
-			if (leader && !m_Searching && !(m_NavUp && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.0))
-				follow = Math.AbsFloat(leader.GetPosition()[1] - pos[1]) < 0.9;
+			if (leader && leader.IsAlive() && !m_Searching && !(m_NavUp && aboveGround > 1.0))
+			{
+				float heightGap = Math.AbsFloat(leader.GetPosition()[1] - pos[1]);
+				follow = heightGap < 0.8 || (m_FollowingLeader && heightGap < 1.2);
+			}
 			if (follow != m_FollowingLeader)
 			{
 				m_FollowingLeader = follow;
+				m_FollowMoving = false;
 				m_ReplanIn = 0;
 				m_Path.Clear();
 				m_AvoidFor = 0;
@@ -247,7 +258,8 @@ class BotBrain : Managed
 			{
 				vector leadPos = leader.GetPosition();
 				float leadGap = BotsUtil.Dist2D(pos, leadPos);
-				if (leadGap > 2.5)
+				m_FollowMoving = leadGap > 3.1 || (m_FollowMoving && leadGap > 2.0);
+				if (m_FollowMoving)
 				{
 					walking = true;
 					speed = 1;
@@ -614,7 +626,7 @@ class BotBrain : Managed
 				float flatWp = Math.Max(0.5, BotsUtil.Dist2D(pos, wp));
 				m_WpSlope = Math.Clamp(toWp[1] / flatWp, -1.2, 1.2);   // stairs, a ramp: up or down
 				wantYaw = toWp.VectorToAngles()[0];
-				if (!m_NavUp && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) < 1.5)
+				if (!m_NavUp && aboveGround < 1.5)
 					wantYaw = KeepApart(pos, wantYaw, dt);
 				turn = true;
 				// on the way up, at the foot of a step to climb: against it, no walking round it
@@ -648,7 +660,7 @@ class BotBrain : Managed
 							m_AvoidFor = 0;                  // a step to climb: stays at it, the test again soon
 						else if (Blocked(wantYaw))
 						{
-							if (pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.5)
+							if (aboveGround > 1.5)
 							{
 								if (m_DetourFor <= 0)
 									StartDeckDetour(pos, wantYaw);
@@ -687,21 +699,31 @@ class BotBrain : Managed
 		// first turn, then walk (otherwise they walk sideways into walls)
 		if (turn && Math.AbsFloat(m_AimErrYaw) > 45 && !raise)
 			speed = 0;
-		if (walking && speed > 0 && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.5)
+		bool stalledAtEdge = false;
+		if (walking && speed > 0 && (aboveGround > 1.5 || m_AtStep))
 		{
-			vector forward = Vector(m_Bot.GetOrientation()[0], 0, 0).AnglesToVector();
-			vector nearStep = pos + forward * 0.45;
-			vector nextStep = pos + forward * 0.8;
-			float floorY;
-			bool hasSupport = FloorAt(nearStep[0], nearStep[2], pos[1] + 0.65, pos[1] - 0.85, floorY);
-			if (!hasSupport)
-				hasSupport = FloorAt(nextStep[0], nextStep[2], pos[1] + 0.75, pos[1] - 0.85, floorY);
-			if ((turn && Math.AbsFloat(m_AimErrYaw) > 20) || !hasSupport)
+			float bodyYaw = m_Bot.GetOrientation()[0];
+			vector forward = Vector(bodyYaw, 0, 0).AnglesToVector();
+			if ((turn && Math.AbsFloat(m_AimErrYaw) > 20) || MateInLane(pos, forward, dt))
+			{
 				speed = 0;
-			else
-				speed = Math.Min(speed, 1);
+			}
+			else if (aboveGround > 1.5)
+			{
+				vector nearStep = pos + forward * 0.45;
+				vector nextStep = pos + forward * 0.8;
+				float floorY;
+				bool hasSupport = FloorAt(nearStep[0], nearStep[2], pos[1] + 0.65, pos[1] - 0.85, floorY);
+				if (!hasSupport)
+					hasSupport = FloorAt(nextStep[0], nextStep[2], pos[1] + 0.75, pos[1] - 0.85, floorY);
+				stalledAtEdge = !hasSupport;
+				if (stalledAtEdge)
+					speed = 0;
+				else
+					speed = Math.Min(speed, 1);
+			}
 		}
-		CheckStuck(dt, speed, wantYaw);
+		CheckStuck(dt, speed, wantYaw, stalledAtEdge);
 
 		// in a fight the gun stays up the whole time (also crouched and on the run), and it is not lowered
 		// for a short moment: every lowering and raising again is a long animation with the gun down
@@ -1197,6 +1219,9 @@ class BotBrain : Managed
 		m_Target = t;
 		m_State = BotBrainState.COMBAT;
 		m_LastSeenPos = t.GetPosition();
+		m_LeaderCheckIn = 0;
+		m_SquadLeader = null;
+		m_FollowMoving = false;
 		m_SinceSeen = 0;
 		m_Sees = CanSee(t);
 		// each bot runs to its own side of the enemy, not all into one point
@@ -1267,6 +1292,9 @@ class BotBrain : Managed
 		m_Perched = false;
 		m_Above = false;
 		m_FollowingLeader = false;
+		m_FollowMoving = false;
+		m_LeaderCheckIn = 0;
+		m_SquadLeader = null;
 		m_ClimbPlan = false;
 		m_Tactic = BotTactic.NONE;
 		m_Target = null;
@@ -2415,8 +2443,11 @@ class BotBrain : Managed
 				vector past = corner + forward * 1.6;
 				if (!DeckWalkClear(pos, corner) || !DeckWalkClear(corner, past))
 					continue;
+				m_PathIdx = Math.Min(m_PathIdx, m_Path.Count());
 				m_Path.InsertAt(past, m_PathIdx);
 				m_Path.InsertAt(corner, m_PathIdx);
+				if (m_NavUp)
+					m_NavUpBest = PathLength(pos, m_Path, m_PathIdx);
 				m_DetourFor = 4;
 				m_AvoidFor = 0;
 				return true;
@@ -3705,6 +3736,8 @@ class BotBrain : Managed
 	{
 		if (m_NavUpCool > 0)
 			return false;
+		if (m_NavUpCool > 0)
+			return false;
 		AIWorld world = GetGame().GetWorld().GetAIWorld();
 		if (!world)
 			return false;
@@ -3956,6 +3989,50 @@ class BotBrain : Managed
 	}
 
 	bool m_FollowingLeader;
+	bool m_FollowMoving;
+	float m_LeaderCheckIn;
+	PlayerBase m_SquadLeader;
+	float m_LaneCheckIn;
+	bool m_LaneOccupied;
+
+	// Check the narrow lane in front of the bot before moving onto a stair or landing.
+	protected bool MateInLane(vector pos, vector forward, float dt)
+	{
+		m_LaneCheckIn -= dt;
+		if (m_LaneCheckIn > 0)
+			return m_LaneOccupied;
+		m_LaneCheckIn = 0.2;
+		m_LaneOccupied = false;
+		BotsServer srv = BotsServer.Get();
+		if (!srv)
+			return false;
+		array<PlayerBase> squad = srv.AliveBots();
+		if (!squad)
+			return false;
+		for (int laneIndex = 0; laneIndex < squad.Count(); laneIndex++)
+		{
+			PlayerBase mate = squad.Get(laneIndex);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain brain = mate.Bots_GetBrain();
+			if (!brain || brain.m_CampId != m_CampId)
+				continue;
+			vector gap = mate.GetPosition() - pos;
+			if (Math.AbsFloat(gap[1]) > 0.9)
+				continue;
+			gap[1] = 0;
+			float ahead = vector.Dot(gap, forward);
+			if (ahead < 0.1 || ahead > 1.25)
+				continue;
+			vector lateralGap = gap - forward * ahead;
+			if (lateralGap.Length() < 0.5)
+			{
+				m_LaneOccupied = true;
+				break;
+			}
+		}
+		return m_LaneOccupied;
+	}
 
 	// Prefer a heavy. Otherwise use distance to the known target so the front bot leads.
 	protected PlayerBase SquadLeader(vector pos)
@@ -4578,23 +4655,29 @@ class BotBrain : Managed
 		}
 	}
 
-	protected void CheckStuck(float dt, float speed, float yaw)
+	protected void CheckStuck(float dt, float speed, float yaw, bool stalledAtEdge)
 	{
 		TickWait(dt);
-		if (m_AtStep || m_NavUp)
-			return;                              // pressing against a step to climb (the way up gives up by itself)
+		if (m_AtStep || (m_NavUp && !stalledAtEdge))
+			return;                              // the climb route has its own progress check
 		m_StuckCheckIn -= dt;
 		if (m_StuckCheckIn > 0)
 			return;
 		m_StuckCheckIn = 1.5;
 		vector pos = m_Bot.GetPosition();
-		if (speed > 0 && BotsUtil.Dist2D(pos, m_StuckPos) < 0.4)
+		if ((speed > 0 || stalledAtEdge) && BotsUtil.Dist2D(pos, m_StuckPos) < 0.4)
 		{
 			m_StuckCount++;
 			if (m_StuckCount >= 2)
 			{
-				// walk round it, then a new path
 				m_StuckCount = 0;
+				if (stalledAtEdge || pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.5)
+				{
+					m_DetourFor = 0;
+					if (!StartDeckDetour(pos, yaw) && !m_NavUp)
+						m_NeedReplan = true;
+					return;
+				}
 				m_StuckTimes++;
 				if (m_StuckTimes >= 3)
 				{
