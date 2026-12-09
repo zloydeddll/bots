@@ -203,19 +203,59 @@ class BotBrain : Managed
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
 			m_Suppressing = false;
-			bool yieldAscent = YieldAscentToHeavy(dt, pos);
-			if (!yieldAscent && !(m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan || m_Probe)))
+			PlayerBase leader = SquadLeader(pos);
+			bool follow = leader && Math.AbsFloat(leader.GetPosition()[1] - pos[1]) < 0.9;
+			if (follow != m_FollowingLeader)
+			{
+				m_FollowingLeader = follow;
+				m_ReplanIn = 0;
+				m_Path.Clear();
+				m_AvoidFor = 0;
+				m_Tactic = BotTactic.NONE;
+				m_UpSearchIn = 0;
+				if (follow)
+				{
+					m_NavUp = false;
+					m_Probe = false;
+					m_ClimbPlan = false;
+					ClearLadder();
+				}
+			}
+			if (!follow && !(m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan || m_Probe)))
 			{
 				Tactics(dt, pos);
 				UpdateEntry(dt, pos);
 			}
 			vector aimAt = AimPoint(m_Target);
 			float dist = vector.Distance(pos, aimAt);
-			if (yieldAscent)
+			if (follow)
 			{
-				vector toLast = m_LastSeenPos - pos;
-				wantYaw = toLast.VectorToAngles()[0];
-				turn = true;
+				vector leadPos = leader.GetPosition();
+				float leadGap = BotsUtil.Dist2D(pos, leadPos);
+				if (leadGap > 2.5)
+				{
+					walking = true;
+					speed = 1;
+					if (leadGap > 4)
+						speed = 2;
+					if (m_ReplanIn <= 0 && (m_Path.Count() == 0 || vector.Distance(m_PathGoal, leadPos) > 1.5))
+						PlanPath(leadPos);
+				}
+				else
+				{
+					m_Path.Clear();
+					m_AvoidFor = 0;
+					vector coverAt = m_LastSeenPos + Vector(0, 1, 0);
+					if (m_Sees)
+						coverAt = aimAt + m_Offset;
+					vector eye = EyePos();
+					vector toCover = coverAt - eye;
+					wantYaw = toCover.VectorToAngles()[0];
+					wantPitch = Math.Atan2(toCover[1], Math.Max(0.1, BotsUtil.Dist2D(coverAt, eye))) * Math.RAD2DEG;
+					turn = true;
+					pitch = true;
+					raise = true;
+				}
 			}
 			else if (m_Tactic == BotTactic.MOVE)
 			{
@@ -815,7 +855,6 @@ class BotBrain : Managed
 					m_Sees = false;
 				if (!m_Above)
 				{
-					m_AscentLeadFor = 0;
 					if (ascending || m_Probe)
 						m_Path.Clear();
 					if (!m_TowerClimb)
@@ -1179,7 +1218,7 @@ class BotBrain : Managed
 		m_HouseHold = false;
 		m_Perched = false;
 		m_Above = false;
-		m_AscentLeadFor = 0;
+		m_FollowingLeader = false;
 		m_ClimbPlan = false;
 		m_Tactic = BotTactic.NONE;
 		m_Target = null;
@@ -3739,37 +3778,42 @@ class BotBrain : Managed
 		}
 	}
 
-	float m_AscentLeadFor;
+	bool m_FollowingLeader;
 
-	// Give a nearby heavy a head start while the others are still on the ground.
-	protected bool YieldAscentToHeavy(float dt, vector pos)
+	// Prefer a heavy. Otherwise use distance to the known target so the front bot leads.
+	protected PlayerBase SquadLeader(vector pos)
 	{
-		if (!m_Above || m_Role == BotsRoleId.HEAVY || m_AscentLeadFor >= 6)
-			return false;
-		m_AscentLeadFor += dt;
-		if (pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.0)
-			return false;
 		BotsServer srv = BotsServer.Get();
 		if (!srv || !srv.AliveBots())
-			return false;
+			return null;
+		PlayerBase leader = m_Bot;
+		bool heavy = m_Role == BotsRoleId.HEAVY;
+		float best = vector.Distance(pos, m_LastSeenPos);
 		foreach (PlayerBase mate : srv.AliveBots())
 		{
-			if (!mate || !mate.IsAlive())
+			if (!mate || mate == m_Bot || !mate.IsAlive() || vector.Distance(pos, mate.GetPosition()) > 30)
 				continue;
 			BotBrain brain = mate.Bots_GetBrain();
-			if (!brain || brain.m_CampId != m_CampId || brain.m_Target != m_Target || brain.m_Role != BotsRoleId.HEAVY)
+			if (!brain || brain.m_CampId != m_CampId || brain.m_Target != m_Target)
 				continue;
-			vector heavyPos = mate.GetPosition();
-			if (BotsUtil.Dist2D(heavyPos, pos) < 30 && heavyPos[1] < m_LastSeenPos[1] - 0.8)
-				return true;
+			bool mateHeavy = brain.m_Role == BotsRoleId.HEAVY;
+			float distance = vector.Distance(mate.GetPosition(), brain.m_LastSeenPos);
+			if ((mateHeavy && !heavy) || (mateHeavy == heavy && distance < best))
+			{
+				leader = mate;
+				heavy = mateHeavy;
+				best = distance;
+			}
 		}
-		return false;
+		if (leader == m_Bot)
+			return null;
+		return leader;
 	}
 
 	// Look for a route to the elevated target, including when it is visible nearby.
 	protected void PlanWayUp()
 	{
-		if (m_LadderIdx >= 0 || m_ClimbPlan || m_UpSearchIn > 0 || !m_Target)
+		if (m_FollowingLeader || m_LadderIdx >= 0 || m_ClimbPlan || m_UpSearchIn > 0 || !m_Target)
 			return;
 		m_UpSearchIn = 4;
 		if (m_Role == BotsRoleId.HEAVY)
@@ -4581,7 +4625,7 @@ class BotBrain : Managed
 			NewOffset();
 			m_FireIn = 0.5;
 			m_FriendInWay += 0.5;
-			if (m_FriendInWay >= 1.5 && m_Tactic != BotTactic.MOVE && m_Tactic != BotTactic.HIDE)
+			if (m_FriendInWay >= 1.5 && !m_FollowingLeader && m_Tactic != BotTactic.MOVE && m_Tactic != BotTactic.HIDE)
 			{
 				m_FriendInWay = 0;
 				StepAside();
