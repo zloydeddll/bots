@@ -1,15 +1,15 @@
 // The walk map of a camp: built once (when the camp is made / moved, a few seconds spread over many frames),
 // kept in a file. The navmesh knows the ground; this map knows what stands on it: decks, bridges, platforms,
 // ramps of planks, towers. A node is a place to stand (1 m cells, one node per floor of a cell); a link joins
-// neighbouring nodes a man can step between (up to 0.9 m) or climb (0.9-2.5 m, vanilla climb). The nodes on the
+// neighbouring nodes a man can step between (up to 0.9 m) or climb (0.9-2.7 m, vanilla climb). The nodes on the
 // ground next to such a floor are its entries (from there on the navmesh). In a fight the bots look their way up
 // / down in this map: no rays then.
 
 class BotsNavGrid
 {
-	static const int VERSION = 1;
+	static const int VERSION = 2;
 	static const float STEP_MAX = 0.9;
-	static const float CLIMB_MAX = 2.5;
+	static const float CLIMB_MAX = 2.7;
 	static const int COLS_PER_CALL = 150;
 	static const int NODES_PER_CALL = 40;
 	static const int CALL_MS = 30;
@@ -143,7 +143,7 @@ class BotsNavGrid
 		float x = Center[0] + ix;
 		float z = Center[2] + iz;
 		float ground = GetGame().SurfaceY(x, z);
-		float top = Math.Max(ground, Center[1]) + 16;
+		float top = Math.Max(ground, Center[1]) + 24;
 		float bottom = ground + 0.4;
 		for (int k = 0; k < 6 && top > bottom; k++)
 		{
@@ -227,6 +227,8 @@ class BotsNavGrid
 				nz++;
 			else
 				nz--;
+			if (nx * nx + nz * nz > R * R)
+				continue;
 			array<int> col;
 			if (m_Cols.Find(NavKey(nx, nz), col))
 			{
@@ -269,7 +271,9 @@ class BotsNavGrid
 		if (ady <= STEP_MAX)
 		{
 			// a step: nothing (a wall, a railing) between at chest height
-			if (NavBlocked(pa + Vector(0, 1.1, 0), pb + Vector(0, 1.1, 0)))
+			if (NavBlocked(pa + Vector(0, 0.55, 0), pb + Vector(0, 0.55, 0)))
+				return;
+			if (NavBlocked(pa + Vector(0, 1.3, 0), pb + Vector(0, 1.3, 0)))
 				return;
 			NavJoin(a, b, false);
 			return;
@@ -286,6 +290,16 @@ class BotsNavGrid
 		vector edgeTo = Vector(lower[0], upper[1] + 0.6, lower[2]);
 		if (NavBlocked(edgeFrom, edgeTo))
 			return;
+		// A solid face under the lip must be reachable from the lower cell.
+		vector liftFrom = lower + Vector(0, 0.65, 0);
+		vector liftTo = Vector(upper[0], lower[1] + 0.65, upper[2]);
+		if (!NavBlocked(liftFrom, liftTo))
+		{
+			liftFrom[1] = upper[1] - 0.15;
+			liftTo[1] = liftFrom[1];
+			if (!NavBlocked(liftFrom, liftTo))
+				return;
+		}
 		NavJoin(a, b, true);
 	}
 
@@ -397,8 +411,12 @@ class BotsNavGrid
 		{
 			for (int dz = -1; dz <= 1; dz++)
 			{
+				int cellX = cx + dx;
+				int cellZ = cz + dz;
+				if (cellX * cellX + cellZ * cellZ > R * R)
+					continue;
 				array<int> col;
-				if (!m_Cols.Find(NavKey(cx + dx, cz + dz), col))
+				if (!m_Cols.Find(NavKey(cellX, cellZ), col))
 					continue;
 				foreach (int i : col)
 				{

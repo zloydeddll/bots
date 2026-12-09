@@ -211,7 +211,7 @@ class BotBrain : Managed
 			m_Suppressing = false;
 			PlayerBase leader = SquadLeader(pos);
 			bool follow = false;
-			if (leader && !(m_NavUp && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.0))
+			if (leader && !m_Searching && !(m_NavUp && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.0))
 				follow = Math.AbsFloat(leader.GetPosition()[1] - pos[1]) < 0.9;
 			if (follow != m_FollowingLeader)
 			{
@@ -229,14 +229,21 @@ class BotBrain : Managed
 					ClearLadder();
 				}
 			}
-			if (!follow && !(m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan || m_Probe)))
+			if (!follow && !m_Searching && !(m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan || m_Probe)))
 			{
 				Tactics(dt, pos);
 				UpdateEntry(dt, pos);
 			}
 			vector aimAt = AimPoint(m_Target);
 			float dist = vector.Distance(pos, aimAt);
-			if (follow)
+			if (m_Searching && !m_Above && !m_Sees)
+			{
+				SearchStep(dt, pos);
+				walking = true;
+				speed = 1;
+				raise = true;
+			}
+			else if (follow)
 			{
 				vector leadPos = leader.GetPosition();
 				float leadGap = BotsUtil.Dist2D(pos, leadPos);
@@ -884,6 +891,18 @@ class BotBrain : Managed
 					m_Sees = false;
 				if (!m_Above)
 				{
+					if (!vis && !m_Searching && Math.AbsFloat(above) < 1.0 && horizontal < 8)
+					{
+						vector lastContact;
+						if (!SolidHit(EyePos(), m_LastSeenPos + Vector(0, 1, 0), null, lastContact, true))
+						{
+							m_Searching = true;
+							m_SearchFor = 0;
+							m_ChaseHold = 0;
+							m_Tactic = BotTactic.NONE;
+							m_Path.Clear();
+						}
+					}
 					if (ascending || m_Probe)
 						m_Path.Clear();
 					if (!m_TowerClimb)
@@ -2985,10 +3004,13 @@ class BotBrain : Managed
 		m_SearchFor = 8;
 		AIWorld world = GetGame().GetWorld().GetAIWorld();
 		float a = Math.RandomFloat(0, Math.PI2);
-		float d = Math.RandomFloat(4, 12);
+		bool onDeck = world && UpOffMesh(world);
+		float d = Math.RandomFloat(3, 8);
+		if (onDeck)
+			d = Math.RandomFloat(1.5, 4);
 		vector cand = m_LastSeenPos + Vector(Math.Cos(a) * d, 0, Math.Sin(a) * d);
 		cand[1] = GetGame().SurfaceY(cand[0], cand[2]);
-		if (world && UpOffMesh(world))
+		if (onDeck)
 		{
 			// up on a deck: a point of the deck itself (the navmesh would give the ground under it)
 			float deckY;
@@ -3727,14 +3749,7 @@ class BotBrain : Managed
 		if (m_NavUpCool > 0)
 			return false;
 		vector tp = m_LastSeenPos;
-		// the camp's walk map: the way at once, no rays
-		BotsServer navSrv = BotsServer.Get();
-		BotsNavGrid nav = null;
-		if (navSrv)
-			nav = navSrv.Nav(m_CampId);
-		if (nav && MapWay(nav, tp))
-			return true;
-		// the walk map has no way to him (a deck it does not know): the floor felt with rays
+		// No built route reaches this position: survey the floor around it.
 		int now = GetGame().GetTime();
 		bool stale = !s_RampWay || vector.Distance(tp, s_RampAt) > 3 || Math.AbsFloat(tp[1] - s_RampAt[1]) > 0.8 || now - s_RampTime > 30000;
 		if (stale && now - s_RampTime > 5000)
@@ -3779,6 +3794,19 @@ class BotBrain : Managed
 	// the way ends where the floor is at the bot's own level or on the ground (a ramp into the water too)
 	// a way to «goal» along the camp's walk map: from the ground the navmesh to its entry, then the map's
 	// points (steps and climbs); from a deck straight along the map
+	protected bool FindCampWayUp()
+	{
+		if (m_NavUpCool > 0)
+			return false;
+		BotsServer server = BotsServer.Get();
+		if (!server)
+			return false;
+		BotsNavGrid nav = server.Nav(m_CampId);
+		if (!nav)
+			return false;
+		return MapWay(nav, m_LastSeenPos);
+	}
+
 	protected bool MapWay(BotsNavGrid nav, vector goal)
 	{
 		array<vector> way = new array<vector>();
@@ -3805,7 +3833,7 @@ class BotBrain : Managed
 			m_Path.InsertAt(way[0], 0);
 		m_PathGoal = goal;
 		m_ReplanIn = 3;
-		m_NavUpGoal = goal;
+		m_NavUpGoal = way[way.Count() - 1];
 		return true;
 	}
 
@@ -3922,7 +3950,7 @@ class BotBrain : Managed
 		if (m_ReplanIn <= 0 && m_Path.Count() == 0)
 		{
 			m_ReplanIn = 3;
-			if (FindNavWayUp() || FindRampWayUp())
+			if (FindCampWayUp() || FindNavWayUp() || FindRampWayUp())
 				m_NavUpBest = PathLength(pos, m_Path, m_PathIdx);
 		}
 	}
@@ -3975,7 +4003,7 @@ class BotBrain : Managed
 			m_UpSearchIn = 1;
 		if (m_NavUp)
 			return;
-		if (FindNavWayUp() || FindRampWayUp())
+		if (FindCampWayUp() || FindNavWayUp() || FindRampWayUp())
 		{
 			m_NavUp = true;
 			m_NavUpStall = 0;
