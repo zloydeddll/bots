@@ -248,10 +248,10 @@ class BotBrain : Managed
 					vector coverAt = m_LastSeenPos + Vector(0, 1, 0);
 					if (m_Sees)
 						coverAt = aimAt + m_Offset;
-					vector eye = EyePos();
-					vector toCover = coverAt - eye;
+					vector coverEye = EyePos();
+					vector toCover = coverAt - coverEye;
 					wantYaw = toCover.VectorToAngles()[0];
-					wantPitch = Math.Atan2(toCover[1], Math.Max(0.1, BotsUtil.Dist2D(coverAt, eye))) * Math.RAD2DEG;
+					wantPitch = Math.Atan2(toCover[1], Math.Max(0.1, BotsUtil.Dist2D(coverAt, coverEye))) * Math.RAD2DEG;
 					turn = true;
 					pitch = true;
 					raise = true;
