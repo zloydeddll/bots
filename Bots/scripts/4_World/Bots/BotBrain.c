@@ -147,6 +147,12 @@ class BotBrain : Managed
 		if (!hic)
 			return;
 
+		if (m_ClimbStarted)
+		{
+			if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE)
+				return;
+			ResumeAfterClimb();
+		}
 		m_KeepUpIn -= dt;
 		if (m_KeepUpIn <= 0)
 		{
@@ -613,7 +619,10 @@ class BotBrain : Managed
 					m_StepFor = 0;
 				m_AtStep = stepUp && m_StepFor < 6;  // (6 s at it at most: then round it, as before)
 				if (m_AtStep)
+				{
 					wantYaw = toWp.VectorToAngles()[0];
+					speed = Math.Min(speed, 1);
+				}
 				// a wall / fence right ahead: walk round it
 				m_FeelIn -= dt;
 				if (m_FeelIn <= 0)
@@ -627,8 +636,7 @@ class BotBrain : Managed
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
 						else if ((m_AtStep || m_UpBit) && m_ClimbWait <= 0 && TryClimb(wantYaw))
-							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
-						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
+							return;                          // let the climb command control movement
 						else if (m_AtStep)
 							m_AvoidFor = 0;                  // a step to climb: stays at it, the test again soon
 						else if (Blocked(wantYaw))
@@ -659,6 +667,8 @@ class BotBrain : Managed
 			}
 		}
 
+		if (m_ClimbStarted)
+			return;
 		if (m_DoorWait > 0)
 		{
 			m_DoorWait -= dt;
@@ -694,7 +704,8 @@ class BotBrain : Managed
 			m_RaiseHold = 5;
 		else
 			m_RaiseHold -= dt;
-		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone;   // sprinting / crawling: the gun down
+		bool preparingClimb = m_AtStep || (m_ClimbPlan && vector.Distance(pos, m_ClimbFoot) < 1.2);
+		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone && !preparingClimb;   // sprinting / crawling: the gun down
 		if (m_ReloadIn >= 0 && m_State == BotBrainState.COMBAT && !walking)
 			crouch = true;            // reloading: down on one knee, a smaller target
 		bool aimPose = AimPose(raise && speed == 0 && !walking, crouch, dt);
@@ -2288,7 +2299,7 @@ class BotBrain : Managed
 	protected bool DeckWalkClear(vector from, vector to)
 	{
 		float distance = BotsUtil.Dist2D(from, to);
-		if (distance > 4 || Math.AbsFloat(to[1] - from[1]) > 0.8 || !WalkClear(from, to))
+		if (distance > 12 || Math.AbsFloat(to[1] - from[1]) > 0.8 || !WalkClear(from, to))
 			return false;
 		float steps = Math.Max(1.0, Math.Ceil(distance / 0.65));
 		for (int sample = 1; sample <= steps; sample++)
@@ -2300,6 +2311,59 @@ class BotBrain : Managed
 				return false;
 		}
 		return true;
+	}
+
+	protected int DeckRoutePoint(vector pos, array<vector> route, int first)
+	{
+		int join = -1;
+		float best = 2.5;
+		for (int waypoint = first; waypoint < route.Count(); waypoint++)
+		{
+			vector point = route[waypoint];
+			float gap = vector.Distance(pos, point);
+			if (gap >= best || !DeckWalkClear(pos, point))
+				continue;
+			join = waypoint;
+			best = gap;
+		}
+		return join;
+	}
+
+	bool m_ClimbStarted;
+	float m_ClimbStartY;
+
+	protected void ResumeAfterClimb()
+	{
+		m_ClimbStarted = false;
+		vector landing = m_Bot.GetPosition();
+		if (landing[1] < m_ClimbStartY + 0.35)
+			return;
+		m_ClimbWait = 0;
+		m_StepFor = 0;
+		m_StepAhead = false;
+		m_LowFor = 0;
+		m_AvoidFor = 0;
+		m_DetourFor = 0;
+		int next = -1;
+		if (m_NavUp)
+			next = DeckRoutePoint(landing, m_Path, m_PathIdx);
+		if (next >= 0)
+		{
+			m_PathIdx = next;
+			m_NavUpBest = PathLength(landing, m_Path, next);
+			m_NavUpStall = 0;
+		}
+		else if (!m_Perched)
+		{
+			m_Path.Clear();
+			m_PathIdx = 0;
+			m_NavUp = false;
+			m_Probe = false;
+			m_NavUpCool = 0;
+			m_UpSearchIn = 0;
+			m_ReplanIn = 0;
+			m_ThinkIn = 0;
+		}
 	}
 
 	protected bool StartDeckDetour(vector pos, float yaw)
@@ -3395,6 +3459,8 @@ class BotBrain : Managed
 		if (Math.AbsFloat(off) > 30)
 			return false;
 		m_ClimbWait = 2;
+		if (m_AtStep || m_ClimbPlan)
+			m_ClimbWait = 0.5;
 		m_ClimbTests++;
 		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE || m_Bot.IsSwimming())
 		{
@@ -3425,7 +3491,9 @@ class BotBrain : Managed
 			return false;
 		}
 		ClimbNote("CLIMB type " + climbType + " h " + climbRes.m_fClimbHeight);
+		m_ClimbStartY = m_Bot.GetPosition()[1];
 		m_Bot.StartCommand_Climb(climbRes, climbType);
+		m_ClimbStarted = true;
 		m_NavUpStall = 0;
 		m_Bot.StopHandEvent();
 		m_StanceIdx = -1;
@@ -3661,6 +3729,21 @@ class BotBrain : Managed
 		}
 		if (!s_RampWay || s_RampWay.Count() < 2 || vector.Distance(tp, s_RampAt) > 3 || Math.AbsFloat(tp[1] - s_RampAt[1]) > 0.8 || now - s_RampTime > 30000)
 			return false;
+		vector current = m_Bot.GetPosition();
+		if (current[1] - GetGame().SurfaceY(current[0], current[2]) > 1.5)
+		{
+			int join = DeckRoutePoint(current, s_RampWay, 0);
+			if (join < 0)
+				return false;
+			m_Path.Clear();
+			m_PathIdx = 0;
+			for (int remaining = join; remaining < s_RampWay.Count(); remaining++)
+				m_Path.Insert(s_RampWay[remaining]);
+			m_PathGoal = tp;
+			m_NavUpGoal = s_RampWay[s_RampWay.Count() - 1];
+			m_ReplanIn = 3;
+			return true;
+		}
 		vector foot = s_RampWay[0];
 		PlanPath(foot);
 		if (m_Path.Count() == 0)
