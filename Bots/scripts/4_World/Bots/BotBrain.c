@@ -189,8 +189,8 @@ class BotBrain : Managed
 		m_UpBit = false;
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
-			float upBy = m_Target.GetPosition()[1] - pos[1];
-			float upDist = BotsUtil.Dist2D(pos, m_Target.GetPosition());
+			float upBy = m_LastSeenPos[1] - pos[1];
+			float upDist = BotsUtil.Dist2D(pos, m_LastSeenPos);
 			m_UpBit = upBy > 0.5 && upDist < 25;   // he stands higher close by (a deck, a step, a platform)
 		}
 		float wantYaw = m_Bot.GetOrientation()[0];
@@ -315,7 +315,7 @@ class BotBrain : Managed
 				{
 					// the heavy: straight at him, running, right under him and round and round there
 					probeR = 1.2;
-					m_ProbeCenter = m_Target.GetPosition();
+					m_ProbeCenter = m_LastSeenPos;
 					speed = 2;
 					if (BotsUtil.Dist2D(pos, m_ProbeCenter) > 6)
 						speed = 3;
@@ -551,7 +551,9 @@ class BotBrain : Managed
 				vector toWp = wp - pos;
 				float flatWp = Math.Max(0.5, BotsUtil.Dist2D(pos, wp));
 				m_WpSlope = Math.Clamp(toWp[1] / flatWp, -1.2, 1.2);   // stairs, a ramp: up or down
-				wantYaw = KeepApart(pos, toWp.VectorToAngles()[0], dt);
+				wantYaw = toWp.VectorToAngles()[0];
+				if (!m_NavUp && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) < 1.5)
+					wantYaw = KeepApart(pos, wantYaw, dt);
 				turn = true;
 				// on the way up, at the foot of a step to climb: against it, no walking round it
 				bool stepUp = m_NavUp && toWp[1] > 0.8 && BotsUtil.Dist2D(pos, wp) < 2.0;
@@ -569,18 +571,18 @@ class BotBrain : Managed
 				{
 					m_FeelIn = 0.25;
 					m_StepAhead = false;
-					if (m_UpBit && m_Target && BotsUtil.Dist2D(pos, m_Target.GetPosition()) < 8)
+					if (m_UpBit && BotsUtil.Dist2D(pos, m_LastSeenPos) < 8)
 						m_StepAhead = Blocked(wantYaw);
 					if (m_AvoidFor <= 0 && m_DoorWait <= 0)
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (m_UpBit && m_ClimbWait <= 0 && TryClimb(wantYaw))
+						else if ((m_AtStep || m_UpBit) && m_ClimbWait <= 0 && TryClimb(wantYaw))
 							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
 						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
 						else if (m_AtStep)
 							m_AvoidFor = 0;                  // a step to climb: stays at it, the test again soon
-						else if (Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
+						else if (!m_NavUp && Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
 							StartAvoid(wantYaw);
 					}
 				}
@@ -609,6 +611,15 @@ class BotBrain : Managed
 		// first turn, then walk (otherwise they walk sideways into walls)
 		if (turn && Math.AbsFloat(m_AimErrYaw) > 45 && !raise)
 			speed = 0;
+		if (walking && speed > 0 && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.5)
+		{
+			vector ahead = pos + Vector(m_Bot.GetOrientation()[0], 0, 0).AnglesToVector() * 0.6;
+			float floorY;
+			if (Math.AbsFloat(m_AimErrYaw) > 20 || !FloorAt(ahead[0], ahead[2], pos[1] + 0.65, pos[1] - 0.85, floorY))
+				speed = 0;
+			else
+				speed = Math.Min(speed, 1);
+		}
 		CheckStuck(dt, speed, wantYaw);
 
 		// in a fight the gun stays up the whole time (also crouched and on the run), and it is not lowered
@@ -783,8 +794,8 @@ class BotBrain : Managed
 				}
 				// up on a platform / roof: right under him (through the gaps of the floor) no standing and aiming
 				// upwards - a way up to him, or a place farther off where he can really be shot
-				float above = m_Target.GetPosition()[1] - m_Bot.GetPosition()[1];
-				float horizontal = BotsUtil.Dist2D(m_Bot.GetPosition(), m_Target.GetPosition());
+				float above = m_LastSeenPos[1] - m_Bot.GetPosition()[1];
+				float horizontal = BotsUtil.Dist2D(m_Bot.GetPosition(), m_LastSeenPos);
 				bool ascending = m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan);
 				m_Above = above > 2.2 || (ascending && above > 0.8);
 				m_Sees = vis;
@@ -1303,36 +1314,15 @@ class BotBrain : Managed
 
 	protected bool BuildingBetween(EntityAI t, vector to)
 	{
-		vector from = EyePos();
-		vector dir = vector.Direction(from, to).Normalized();
-		from = from + dir * 0.05;   // from the eyes (0.4 m ahead was already behind a wall the bot leans on)
-		for (int tries = 0; tries < 6; tries++)
-		{
-			if (vector.Distance(from, to) < 0.5)
-				return false;
-			vector contact;
-			if (!SolidHit(from, to, t, contact))
-				return false;
-			if (vector.Distance(contact, to) < 0.7)
-				return false;                    // touches the target itself (a wall he leans on)
-			// how thick is it: a window pane is a few centimetres, a wall / roof / floor is more
-			vector backFrom = contact + dir * 0.25;
-			vector back;
-			if (!SolidHit(backFrom, contact - dir * 0.02, t, back))
-				return true;                     // solid all the way through 25 cm: a wall
-			if (vector.Distance(back, contact) > 0.06)
-				return true;
-			if (!GlassLike(m_SolidObj, contact))
-				return true;                     // a thin sheet of metal / a plank: no glass
-			from = contact + dir * 0.1;          // thin glass: looks on through it
-		}
-		return true;
+		vector contact;
+		return SolidHit(EyePos(), to, t, contact, true);
 	}
 
 	// the first solid thing of the geometry between two points (people, animals, loot, cars and the bot's
 	// own gear do not count)
-	protected bool SolidHit(vector from, vector to, EntityAI t, out vector contact)
+	protected bool SolidHit(vector from, vector to, EntityAI t, out vector contact, bool sight = false)
 	{
+		m_SolidObj = null;
 		for (int tries = 0; tries < 4; tries++)
 		{
 			vector contactDir;
@@ -1340,6 +1330,8 @@ class BotBrain : Managed
 			set<Object> hits = new set<Object>();
 			if (!DayZPhysics.RaycastRV(from, to, contact, contactDir, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
 				return false;
+			if (hits.Count() == 0)
+				return true;                  // terrain has no object in the hit list
 			bool solid = false;
 			for (int i = 0; i < hits.Count(); i++)
 			{
@@ -1347,11 +1339,11 @@ class BotBrain : Managed
 				if (!o)
 					continue;
 				if (o == t)
-					return false;
-				EntityAI e = EntityAI.Cast(o);
-				if (e && (e.GetHierarchyRoot() == t || e.GetHierarchyRoot() == m_Bot))
 					continue;
-				if (o.IsMan() || DayZCreature.Cast(o) || o.IsInherited(ItemBase) || o.IsTransport() || o.IsBush())
+				EntityAI e = EntityAI.Cast(o);
+				if (e && ((t && e.GetHierarchyRoot() == t) || e.GetHierarchyRoot() == m_Bot))
+					continue;
+				if (o.IsMan() || DayZCreature.Cast(o) || o.IsBush() || (!sight && (o.IsInherited(ItemBase) || o.IsTransport())))
 					continue;
 				solid = true;
 				m_SolidObj = o;
@@ -1359,9 +1351,9 @@ class BotBrain : Managed
 			if (solid)
 				return true;
 			vector dir = vector.Direction(from, to).Normalized();
-			from = contact + dir * 0.1;
-			if (vector.Distance(from, to) < 0.2)
+			if (vector.Distance(from, contact) + 0.1 >= vector.Distance(from, to))
 				return false;
+			from = contact + dir * 0.1;
 		}
 		return false;
 	}
@@ -3329,6 +3321,7 @@ class BotBrain : Managed
 		}
 		ClimbNote("CLIMB type " + climbType + " h " + climbRes.m_fClimbHeight);
 		m_Bot.StartCommand_Climb(climbRes, climbType);
+		m_NavUpStall = 0;
 		m_Bot.StopHandEvent();
 		m_StanceIdx = -1;
 		return true;
@@ -3502,7 +3495,7 @@ class BotBrain : Managed
 		AIWorld world = GetGame().GetWorld().GetAIWorld();
 		if (!world)
 			return false;
-		vector tp = m_Target.GetPosition();
+		vector tp = m_LastSeenPos;
 		vector top;
 		if (!world.SampleNavmeshPosition(tp, 1.5, s_Filter, top))
 			return false;
@@ -3542,7 +3535,7 @@ class BotBrain : Managed
 	{
 		if (m_NavUpCool > 0)
 			return false;
-		vector tp = m_Target.GetPosition();
+		vector tp = m_LastSeenPos;
 		// the camp's walk map: the way at once, no rays
 		BotsServer navSrv = BotsServer.Get();
 		BotsNavGrid nav = null;
@@ -3706,19 +3699,23 @@ class BotBrain : Managed
 		{
 			m_NavUpStall += dt;
 		}
-		bool moved = BotsUtil.Dist2D(m_PathGoal, m_Target.GetPosition()) > 3;
+		bool moved = vector.Distance(m_PathGoal, m_LastSeenPos) > 3;
+		if (m_Path.Count() == 0 && vector.Distance(pos, m_NavUpGoal) < 1.2)
+		{
+			m_NavUp = false;
+			m_UpSearchIn = 0;
+			return;
+		}
 		if (m_NavUpStall > 8 || (m_Path.Count() == 0 && !moved))
 		{
 			m_NavUp = false;
-			m_NavUpCool = 40;
-			if (m_Role == BotsRoleId.HEAVY)
-				m_NavUpCool = 12;                // the heavy tries again soon: he leads the way up
+			m_NavUpCool = 8;
 			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": the way up stalled (stall " + Math.Round(m_NavUpStall) + " s, path " + m_Path.Count() + ")");
 			m_UpSearchIn = 0;                    // the other ways up (ladder, edge, round the foot)
 			m_Path.Clear();
 			return;
 		}
-		if (m_ReplanIn <= 0 && (moved || m_Path.Count() == 0))
+		if (m_ReplanIn <= 0 && m_Path.Count() == 0)
 		{
 			m_ReplanIn = 3;
 			if (FindNavWayUp() || FindRampWayUp())
@@ -3762,7 +3759,7 @@ class BotBrain : Managed
 		// no real ladder: up over the edge of his platform (where a player climbs / jumps up too)
 		vector top;
 		vector foot;
-		if (FindEdge(m_Target.GetPosition(), top, foot))
+		if (FindEdge(m_LastSeenPos, top, foot))
 		{
 			m_Probe = false;
 			StartClimbPlan(top, foot, false);
@@ -3780,7 +3777,7 @@ class BotBrain : Managed
 			m_Probe = true;
 			m_ProbeFor = 25;
 			m_ProbeIdx = Math.RandomInt(0, 8);
-			m_ProbeCenter = m_Target.GetPosition();
+			m_ProbeCenter = m_LastSeenPos;
 			m_ChaseHold = 0;
 			m_Path.Clear();
 			if (m_Tactic != BotTactic.HIDE)
@@ -3799,7 +3796,7 @@ class BotBrain : Managed
 
 	protected bool FindLadder()
 	{
-		vector tp = m_Target.GetPosition();
+		vector tp = m_LastSeenPos;
 		vector me = m_Bot.GetPosition();
 		array<Object> objs = new array<Object>();
 		GetGame().GetObjectsAtPosition(tp, 30, objs, null);
@@ -4258,7 +4255,7 @@ class BotBrain : Managed
 	// a ray reaches his chest; the nearest to the bot
 	protected bool FindAngleSpot(out vector spot)
 	{
-		vector tp = m_Target.GetPosition();
+		vector tp = m_LastSeenPos;
 		vector chest = AimPoint(m_Target);
 		vector me = m_Bot.GetPosition();
 		float r = Math.Clamp((tp[1] - me[1]) * 1.8 + 4, 8, 25);
@@ -4311,7 +4308,7 @@ class BotBrain : Managed
 	protected void CheckStuck(float dt, float speed, float yaw)
 	{
 		TickWait(dt);
-		if (m_AtStep)
+		if (m_AtStep || m_NavUp)
 			return;                              // pressing against a step to climb (the way up gives up by itself)
 		m_StuckCheckIn -= dt;
 		if (m_StuckCheckIn > 0)
