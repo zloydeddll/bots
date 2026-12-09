@@ -275,8 +275,10 @@ class BotBrain : Managed
 			}
 			else if (m_Sees && dist <= m_Range)
 			{
-				// stand and shoot
+				// stand and shoot; a rifleman with no cover goes down on one knee (a smaller target)
 				raise = true;
+				if (m_Role == BotsRoleId.RIFLEMAN && m_Tactic == BotTactic.NONE)
+					crouch = true;
 				vector shot = aimAt + m_Offset;
 				vector eye = EyePos();
 				vector toShot = shot - eye;
@@ -637,10 +639,8 @@ class BotBrain : Managed
 	protected void Diag(float dt, bool raise, float speed)
 	{
 		m_DiagIn -= dt;
-		if (m_DiagIn > 0 || s_DiagLines >= 700)
+		if (m_DiagIn > 0 || s_DiagLines >= 80)
 			return;
-		if (m_State != BotBrainState.COMBAT && s_DiagLines >= 30)
-			return;                              // (the lines are kept for the fights)
 		m_DiagIn = 4;
 		bool near = m_State == BotBrainState.COMBAT;
 		float nearest = -1;
@@ -1489,7 +1489,7 @@ class BotBrain : Managed
 			// pushing: after some seconds in a cover, forward to the next one (while the others cover him)
 			m_CoverFor += dt;
 			bool heavyPush = m_Role == BotsRoleId.HEAVY && foeDist > 7;
-			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 10 && !m_PeekUp && (MovingMates() < 1 || heavyPush))
+			if (m_Role != BotsRoleId.SNIPER && !m_Hurt && m_CoverFor > m_PushAfter && foeDist > 12 && !m_PeekUp && (MovingMates() < 1 || heavyPush))
 			{
 				m_CoverFor = 0;
 				m_PushAfter = Math.RandomFloat(6, 10);
@@ -1604,7 +1604,7 @@ class BotBrain : Managed
 		}
 		if (!m_Sees || foeDist < 8 || foeDist > m_Range)
 			return;
-		if (foeDist > 15 && MovingMates() < 1 && FindAdvance(place))
+		if (foeDist > 12 && MovingMates() < 1 && FindAdvance(place))
 			GoTo(place, BotTactic.COVER);         // pushing: the next cover on the way to the enemy
 		else if (FindCover(false, place))
 			GoTo(place, BotTactic.COVER);
@@ -3293,12 +3293,6 @@ class BotBrain : Managed
 		if (!climbRes.m_bIsClimb && !climbRes.m_bIsClimbOver)
 		{
 			ClimbNote("game test: nothing to climb ahead (h " + climbRes.m_fClimbHeight + ")");
-			if (m_AtStep && m_NavUp)
-			{
-				m_StepFails++;
-				if (m_StepFails >= 2)
-					CutStep();
-			}
 			return false;
 		}
 		int climbType = -1;
@@ -3314,7 +3308,6 @@ class BotBrain : Managed
 			return false;
 		}
 		ClimbNote("CLIMB type " + climbType + " h " + climbRes.m_fClimbHeight);
-		m_StepFails = 0;
 		m_Bot.StartCommand_Climb(climbRes, climbType);
 		m_Bot.StopHandEvent();
 		m_StanceIdx = -1;
@@ -3533,8 +3526,9 @@ class BotBrain : Managed
 		BotsNavGrid nav = null;
 		if (navSrv)
 			nav = navSrv.Nav(m_CampId);
-		if (nav)
-			return MapWay(nav, tp);
+		if (nav && MapWay(nav, tp))
+			return true;
+		// the walk map has no way to him (a deck it does not know): the floor felt with rays
 		int now = GetGame().GetTime();
 		bool stale = !s_RampWay || vector.Distance(tp, s_RampAt) > 3 || now - s_RampTime > 30000;
 		if (stale && now - s_RampTime > 5000)
@@ -3596,35 +3590,7 @@ class BotBrain : Managed
 		m_PathGoal = goal;
 		m_ReplanIn = 3;
 		m_NavUpGoal = goal;
-		Print("[Bots] camp " + m_CampId + " role " + m_Role + ": way by the map from " + me + ", " + way.Count() + " map points, first " + way[0] + ", on deck " + B(onFloor));
 		return true;
-	}
-
-	int m_StepFails;
-
-	// the map says «climb here», the game says no (twice): that link goes out of the map for good,
-	// and a new way at once
-	protected void CutStep()
-	{
-		m_StepFails = 0;
-		BotsServer srv = BotsServer.Get();
-		if (!srv || m_PathIdx >= m_Path.Count())
-			return;
-		BotsNavGrid nav = srv.Nav(m_CampId);
-		if (!nav)
-			return;
-		int low = nav.NodeAt(m_Bot.GetPosition());
-		int high = nav.NodeAt(m_Path[m_PathIdx]);
-		if (low < 0 || high < 0 || low == high)
-			return;
-		nav.NavCut(low, high);
-		Print("[Bots] walk map of camp " + m_CampId + ": no climb at " + m_Bot.GetPosition() + " up to " + m_Path[m_PathIdx] + ", taken out");
-		m_UpSearchIn = 0;
-		if (FindNavWayUp() || FindRampWayUp())
-		{
-			m_NavUpBest = PathLength(m_Bot.GetPosition(), m_Path, m_PathIdx);
-			m_NavUpStall = 0;
-		}
 	}
 
 	protected void ScanRamp(vector start, float lowY, array<vector> way)
@@ -3725,7 +3691,9 @@ class BotBrain : Managed
 		{
 			m_NavUp = false;
 			m_NavUpCool = 40;
-			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": way up given up at " + m_Bot.GetPosition() + " (stuck " + Math.Round(m_NavUpStall) + " s, path " + m_PathIdx + "/" + m_Path.Count() + ")");
+			if (m_Role == BotsRoleId.HEAVY)
+				m_NavUpCool = 12;                // the heavy tries again soon: he leads the way up
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": the way up stalled (stall " + Math.Round(m_NavUpStall) + " s, path " + m_Path.Count() + ")");
 			m_UpSearchIn = 0;                    // the other ways up (ladder, edge, round the foot)
 			m_Path.Clear();
 			return;
@@ -3782,6 +3750,8 @@ class BotBrain : Managed
 			return;
 		}
 		// no low edge: round the foot of the platform, climbing where the game allows (beams, a ladder)
+		if (!m_Probe)
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": no way up to the enemy (no navmesh / ramp / ladder / edge), navUpCool " + Math.Round(m_NavUpCool));
 		if (m_Probe)
 			return;
 		if (m_ProbeCool <= 0 && m_Role != BotsRoleId.SNIPER)

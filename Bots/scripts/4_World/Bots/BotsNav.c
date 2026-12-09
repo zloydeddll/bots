@@ -289,28 +289,9 @@ class BotsNavGrid
 		NavJoin(a, b, true);
 	}
 
-	// a link that does not work in the game (a climb the game refuses): out of the map, the file saved
-	void NavCut(int a, int b)
-	{
-		NavCutOne(a, b);
-		NavCutOne(b, a);
-		NavSave();
-	}
-
-	protected void NavCutOne(int a, int b)
-	{
-		array<int> list = m_Adj[a];
-		for (int i = list.Count() - 1; i >= 0; i--)
-		{
-			int t = list[i];
-			if (t == b || t == -(b + 1))
-				list.RemoveOrdered(i);
-		}
-	}
-
 	// ---------------------------------------------------------------- file
 
-	void NavSave()
+	protected void NavSave()
 	{
 		if (!FileExist("$profile:Bots"))
 			MakeDirectory("$profile:Bots");
