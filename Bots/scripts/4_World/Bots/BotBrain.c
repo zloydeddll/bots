@@ -203,8 +203,11 @@ class BotBrain : Managed
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
 			m_Suppressing = false;
-			Tactics(dt, pos);
-			UpdateEntry(dt, pos);
+			if (!(m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan || m_Probe)))
+			{
+				Tactics(dt, pos);
+				UpdateEntry(dt, pos);
+			}
 			vector aimAt = AimPoint(m_Target);
 			float dist = vector.Distance(pos, aimAt);
 			if (m_Tactic == BotTactic.MOVE)
@@ -222,7 +225,7 @@ class BotBrain : Managed
 				if (m_Rush)
 					speed = 3;     // under fire in the open: sprint to the cover
 			}
-			else if (m_NavUp && (!m_Sees || m_Role == BotsRoleId.HEAVY))
+			else if (m_NavUp)
 			{
 				// the enemy up high and the navmesh knows a way up there (stairs, a ramp, a plank):
 				// along it, running
@@ -237,7 +240,7 @@ class BotBrain : Managed
 					raise = true;
 				}
 			}
-			else if (m_ClimbPlan && (m_ClimbForSniper || !m_Sees))
+			else if (m_ClimbPlan)
 			{
 				// up onto the platform / roof: to the foot of its edge, then up
 				walking = true;              // (not standing: no aim pose, the climb needs the usual movement)
@@ -263,6 +266,73 @@ class BotBrain : Managed
 					PlanPath(m_ClimbFoot);
 					if (m_Path.Count() == 0)
 						m_Path.Insert(m_ClimbFoot);
+				}
+			}
+			else if (m_LadderIdx >= 0)
+			{
+				// the enemy is up on a platform: to the foot of the ladder, then up
+				walking = true;              // (not standing still: no aim pose, the ladder needs the usual movement)
+				speed = 2;
+				m_LadderApproachFor += dt;
+				if (m_LadderApproachFor > 30)
+				{
+					m_LadderFailed = m_Ladder;
+					ClearLadder();
+					m_Path.Clear();
+					m_UpSearchIn = 0;
+				}
+				else if (BotsUtil.Dist2D(pos, m_LadderBottom) < 1.2 && Math.AbsFloat(pos[1] - m_LadderBottom[1]) < 1.2)
+				{
+					speed = 0;
+					m_Path.Clear();
+					vector toLadder = m_LadderTop - pos;
+					wantYaw = toLadder.VectorToAngles()[0];
+					turn = true;
+					if (Math.AbsFloat(BotsUtil.AngleDiff(wantYaw, m_Bot.GetOrientation()[0])) < 25)
+						TryLadder();
+				}
+				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, m_LadderBottom) > 1)
+				{
+					PlanPath(m_LadderBottom);
+					if (m_Path.Count() == 0)
+						m_Path.Insert(m_LadderBottom);
+				}
+			}
+			else if (m_Probe)
+			{
+				// round the foot of his platform, into its beams and ladders: where the game lets a player climb,
+				// the bot climbs too (the walk climbs whatever blocks the way, see Blocked / TryClimb below)
+				m_ProbeFor -= dt;
+				if (m_ProbeFor <= 0 && m_Role != BotsRoleId.HEAVY)
+				{
+					m_Probe = false;
+					m_ProbeCool = 30;
+				}
+				walking = true;
+				speed = 1;
+				float probeR = 2.2;
+				if (m_Role == BotsRoleId.HEAVY && m_Target)
+				{
+					// the heavy: straight at him, running, right under him and round and round there
+					probeR = 1.2;
+					m_ProbeCenter = m_Target.GetPosition();
+					speed = 2;
+					if (BotsUtil.Dist2D(pos, m_ProbeCenter) > 6)
+						speed = 3;
+				}
+				float pa = m_ProbeIdx * Math.PI2 / 8;
+				vector pg = m_ProbeCenter + Vector(Math.Cos(pa) * probeR, 0, Math.Sin(pa) * probeR);
+				pg[1] = GetGame().SurfaceY(pg[0], pg[2]);
+				if (BotsUtil.Dist2D(pos, pg) < 1.0)
+				{
+					m_ProbeIdx = (m_ProbeIdx + 1) % 8;
+					m_Path.Clear();
+				}
+				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, pg) > 1)
+				{
+					PlanPath(pg);
+					if (m_Path.Count() == 0)
+						m_Path.Insert(pg);
 				}
 			}
 			else if (m_Tactic == BotTactic.HIDE || (m_Tactic == BotTactic.COVER && !m_PeekUp))
@@ -311,64 +381,6 @@ class BotBrain : Managed
 				wantPitch = Math.Atan2(toSup[1], supFlat) * Math.RAD2DEG;
 				pitch = true;
 				m_Path.Clear();
-			}
-			else if (m_LadderIdx >= 0 && (!m_Sees || m_TowerClimb))
-			{
-				// the enemy is up on a platform: to the foot of the ladder, then up
-				walking = true;              // (not standing still: no aim pose, the ladder needs the usual movement)
-				speed = 2;
-				if (BotsUtil.Dist2D(pos, m_LadderBottom) < 1.2)
-				{
-					speed = 0;
-					m_Path.Clear();
-					vector toLadder = m_LadderTop - pos;
-					wantYaw = toLadder.VectorToAngles()[0];
-					turn = true;
-					TryLadder();
-				}
-				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, m_LadderBottom) > 1)
-				{
-					PlanPath(m_LadderBottom);
-					if (m_Path.Count() == 0)
-						m_Path.Insert(m_LadderBottom);
-				}
-			}
-			else if (m_Probe && !m_Sees)
-			{
-				// round the foot of his platform, into its beams and ladders: where the game lets a player climb,
-				// the bot climbs too (the walk climbs whatever blocks the way, see Blocked / TryClimb below)
-				m_ProbeFor -= dt;
-				if (m_ProbeFor <= 0 && m_Role != BotsRoleId.HEAVY)
-				{
-					m_Probe = false;
-					m_ProbeCool = 30;
-				}
-				walking = true;
-				speed = 1;
-				float probeR = 2.2;
-				if (m_Role == BotsRoleId.HEAVY && m_Target)
-				{
-					// the heavy: straight at him, running, right under him and round and round there
-					probeR = 1.2;
-					m_ProbeCenter = m_Target.GetPosition();
-					speed = 2;
-					if (BotsUtil.Dist2D(pos, m_ProbeCenter) > 6)
-						speed = 3;
-				}
-				float pa = m_ProbeIdx * Math.PI2 / 8;
-				vector pg = m_ProbeCenter + Vector(Math.Cos(pa) * probeR, 0, Math.Sin(pa) * probeR);
-				pg[1] = GetGame().SurfaceY(pg[0], pg[2]);
-				if (BotsUtil.Dist2D(pos, pg) < 1.0)
-				{
-					m_ProbeIdx = (m_ProbeIdx + 1) % 8;
-					m_Path.Clear();
-				}
-				else if (m_Path.Count() == 0 || BotsUtil.Dist2D(m_PathGoal, pg) > 1)
-				{
-					PlanPath(pg);
-					if (m_Path.Count() == 0)
-						m_Path.Insert(pg);
-				}
 			}
 			else if (m_ChaseHold > 0 && !m_Sees && !m_Above)
 			{
@@ -530,7 +542,8 @@ class BotBrain : Managed
 			if (m_NeedReplan && m_AvoidFor <= 0 && m_Path.Count() > 0)
 			{
 				m_NeedReplan = false;
-				PlanPath(m_PathGoal);
+				if (!m_NavUp)
+					PlanPath(m_PathGoal);
 			}
 			vector wp;
 			if (NextWaypoint(pos, wp))
@@ -562,7 +575,7 @@ class BotBrain : Managed
 					{
 						if (OpenDoorAhead(wantYaw))
 							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (m_UpBit && m_ClimbWait <= 0 && TryClimb(m_Bot.GetOrientation()[0]))
+						else if (m_UpBit && m_ClimbWait <= 0 && TryClimb(wantYaw))
 							m_ClimbWait = 2;                 // he is up high: the climb test every 2 s, as a player
 						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
 						else if (m_AtStep)
@@ -771,12 +784,16 @@ class BotBrain : Managed
 				// up on a platform / roof: right under him (through the gaps of the floor) no standing and aiming
 				// upwards - a way up to him, or a place farther off where he can really be shot
 				float above = m_Target.GetPosition()[1] - m_Bot.GetPosition()[1];
-				m_Above = above > 2.2;
+				float horizontal = BotsUtil.Dist2D(m_Bot.GetPosition(), m_Target.GetPosition());
+				bool ascending = m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan);
+				m_Above = above > 2.2 || (ascending && above > 0.8);
 				m_Sees = vis;
-				if (vis && m_Above && BotsUtil.Dist2D(m_Bot.GetPosition(), m_Target.GetPosition()) < above * 1.4)
+				if (vis && m_Above && horizontal < above * 1.4)
 					m_Sees = false;
 				if (!m_Above)
 				{
+					if (ascending || m_Probe)
+						m_Path.Clear();
 					if (!m_TowerClimb)
 						ClearLadder();
 					m_Probe = false;
@@ -784,7 +801,7 @@ class BotBrain : Managed
 					if (!m_ClimbForSniper)
 						m_ClimbPlan = false;
 				}
-				else if (!m_Sees)
+				else if (!m_Sees || horizontal < 25)
 				{
 					PlanWayUp();
 				}
@@ -1927,7 +1944,10 @@ class BotBrain : Managed
 			float upMax = 2.0;
 			if (m_NavUp)
 				upMax = 0.8;                     // on the way up: a step higher than that is climbed first
-			if (BotsUtil.Dist2D(pos, wp) > 1.0 || wpDy > upMax)
+			float reach = 1.0;
+			if (m_NavUp)
+				reach = 0.55;                    // keep the approach to a narrow beam or landing
+			if (BotsUtil.Dist2D(pos, wp) > reach || wpDy > upMax)
 				return true;                     // (right under a point up on a floor: not there yet)
 			m_PathIdx++;
 		}
@@ -3447,6 +3467,7 @@ class BotBrain : Managed
 	vector m_LadderBottom;
 	vector m_LadderTop;
 	float m_LadderFor;
+	float m_LadderApproachFor;
 	int m_LadderTries;
 	Building m_LadderFailed;                  // a ladder that did not work: not again for this fight
 
@@ -3468,6 +3489,7 @@ class BotBrain : Managed
 		m_Ladder = null;
 		m_LadderIdx = -1;
 		m_LadderTries = 0;
+		m_LadderApproachFor = 0;
 		m_TowerClimb = false;
 	}
 
@@ -3530,7 +3552,7 @@ class BotBrain : Managed
 			return true;
 		// the walk map has no way to him (a deck it does not know): the floor felt with rays
 		int now = GetGame().GetTime();
-		bool stale = !s_RampWay || vector.Distance(tp, s_RampAt) > 3 || now - s_RampTime > 30000;
+		bool stale = !s_RampWay || vector.Distance(tp, s_RampAt) > 3 || Math.AbsFloat(tp[1] - s_RampAt[1]) > 0.8 || now - s_RampTime > 30000;
 		if (stale && now - s_RampTime > 5000)
 		{
 			// (one scan in 5 s at most for the whole server: it is some hundreds of rays)
@@ -3539,9 +3561,7 @@ class BotBrain : Managed
 			s_RampWay = new array<vector>();
 			ScanRamp(tp, m_Bot.GetPosition()[1], s_RampWay);
 		}
-		if (!s_RampWay)
-			return false;
-		if (s_RampWay.Count() < 2)
+		if (!s_RampWay || s_RampWay.Count() < 2 || vector.Distance(tp, s_RampAt) > 3 || Math.AbsFloat(tp[1] - s_RampAt[1]) > 0.8 || now - s_RampTime > 30000)
 			return false;
 		vector foot = s_RampWay[0];
 		PlanPath(foot);
@@ -3624,7 +3644,6 @@ class BotBrain : Managed
 				int key = (nx + 50) * 200 + nz + 50;
 				if (seen.Contains(key))
 					continue;
-				seen.Set(key, true);
 				float x = start[0] + nx;
 				float z = start[2] + nz;
 				float fy;
@@ -3642,6 +3661,7 @@ class BotBrain : Managed
 				vector chest = cur + Vector(0, 1.1, 0);
 				if (SolidRay(chest, stepDir, 1.0))
 					continue;                    // a wall / railing between
+				seen.Set(key, true);
 				cells.Insert(Vector(x, fy, z));
 				parent.Insert(head);
 				gx.Insert(nx);
@@ -3706,8 +3726,7 @@ class BotBrain : Managed
 		}
 	}
 
-	// the enemy is up high and out of sight: a ladder of a building near him that leads to his height;
-	// none: a place around him, a bit off, from where he can be seen (not right under him). Every 4 s at most
+	// Look for a route to the elevated target, including when it is visible nearby.
 	protected void PlanWayUp()
 	{
 		if (m_LadderIdx >= 0 || m_ClimbPlan || m_UpSearchIn > 0 || !m_Target)
@@ -3733,6 +3752,7 @@ class BotBrain : Managed
 		}
 		if (FindLadder())
 		{
+			m_Probe = false;
 			m_Path.Clear();
 			m_ChaseHold = 0;
 			if (m_Tactic != BotTactic.HIDE)
@@ -3744,6 +3764,7 @@ class BotBrain : Managed
 		vector foot;
 		if (FindEdge(m_Target.GetPosition(), top, foot))
 		{
+			m_Probe = false;
 			StartClimbPlan(top, foot, false);
 			if (m_Tactic != BotTactic.HIDE)
 				m_Tactic = BotTactic.NONE;
