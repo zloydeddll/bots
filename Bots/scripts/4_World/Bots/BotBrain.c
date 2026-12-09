@@ -204,7 +204,9 @@ class BotBrain : Managed
 		{
 			m_Suppressing = false;
 			PlayerBase leader = SquadLeader(pos);
-			bool follow = leader && Math.AbsFloat(leader.GetPosition()[1] - pos[1]) < 0.9;
+			bool follow = false;
+			if (leader && !(m_NavUp && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.0))
+				follow = Math.AbsFloat(leader.GetPosition()[1] - pos[1]) < 0.9;
 			if (follow != m_FollowingLeader)
 			{
 				m_FollowingLeader = follow;
@@ -238,7 +240,7 @@ class BotBrain : Managed
 					speed = 1;
 					if (leadGap > 4)
 						speed = 2;
-					if (m_ReplanIn <= 0 && (m_Path.Count() == 0 || vector.Distance(m_PathGoal, leadPos) > 1.5))
+					if (m_DetourFor <= 0 && m_ReplanIn <= 0 && (m_Path.Count() == 0 || vector.Distance(m_PathGoal, leadPos) > 1.5))
 						PlanPath(leadPos);
 				}
 				else
@@ -629,8 +631,18 @@ class BotBrain : Managed
 						                                     // pressing jump (a ledge at 1.5-2.7 m is no «wall» ahead)
 						else if (m_AtStep)
 							m_AvoidFor = 0;                  // a step to climb: stays at it, the test again soon
-						else if (!m_NavUp && Blocked(wantYaw) && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
-							StartAvoid(wantYaw);
+						else if (Blocked(wantYaw))
+						{
+							if (pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.5)
+							{
+								if (m_DetourFor <= 0)
+									StartDeckDetour(pos, wantYaw);
+							}
+							else if (!m_NavUp && !TryClimb(wantYaw) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
+							{
+								StartAvoid(wantYaw);
+							}
+						}
 					}
 				}
 				if (m_AvoidFor > 0)
@@ -2104,20 +2116,17 @@ class BotBrain : Managed
 						foreach (vector dw : deckWay)
 							m_Path.Insert(dw);
 						float endGap = vector.Distance(deckWay[deckWay.Count() - 1], goal);
-						if (endGap > 1.0)
+						if (endGap > 1.0 && DeckWalkClear(deckWay[deckWay.Count() - 1], goal))
 							m_Path.Insert(goal);
 						m_PathIdx = 0;
 						return;
 					}
 				}
-				// no map: straight over the deck to a goal at its level
-				float goalDy = goal[1] - from[1];
-				if (Math.AbsFloat(goalDy) < 1.5)
-				{
+				if (DeckWalkClear(from, goal))
 					m_Path.Insert(goal);
-					m_PathIdx = 0;
-					return;
-				}
+				else
+					StartDeckDetour(from, (goal - from).VectorToAngles()[0]);
+				return;
 			}
 			if (world.SampleNavmeshPosition(from, 3, s_Filter, onMeshFrom))
 				from = onMeshFrom;
@@ -2273,6 +2282,46 @@ class BotBrain : Managed
 		if (SolidHit(a + Vector(0, 1.3, 0), b + Vector(0, 1.3, 0), null, contact))
 			return false;
 		return true;
+	}
+
+	// Use a short supported segment on the same deck. Ground detours cannot be used here.
+	protected bool DeckWalkClear(vector from, vector to)
+	{
+		float distance = BotsUtil.Dist2D(from, to);
+		if (distance > 4 || Math.AbsFloat(to[1] - from[1]) > 0.8 || !WalkClear(from, to))
+			return false;
+		float steps = Math.Max(1, Math.Ceil(distance / 0.65));
+		for (int sample = 1; sample <= steps; sample++)
+		{
+			float fraction = sample;
+			vector at = from + (to - from) * (fraction / steps);
+			float floorY;
+			if (!FloorAtWide(at[0], at[2], at[1] + 0.4, at[1] - 0.45, floorY))
+				return false;
+		}
+		return true;
+	}
+
+	protected bool StartDeckDetour(vector pos, float yaw)
+	{
+		vector forward = Vector(yaw, 0, 0).AnglesToVector();
+		vector right = Vector(forward[2], 0, -forward[0]);
+		for (int step = 1; step <= 3; step++)
+		{
+			for (int side = -1; side <= 1; side += 2)
+			{
+				vector corner = pos + right * (side * step) - forward * 0.3;
+				vector past = corner + forward * 1.6;
+				if (!DeckWalkClear(pos, corner) || !DeckWalkClear(corner, past))
+					continue;
+				m_Path.InsertAt(past, m_PathIdx);
+				m_Path.InsertAt(corner, m_PathIdx);
+				m_DetourFor = 4;
+				m_AvoidFor = 0;
+				return true;
+			}
+		}
+		return false;
 	}
 
 	protected bool StartDetour(vector pos, float yaw)
@@ -3784,14 +3833,20 @@ class BotBrain : Managed
 	protected PlayerBase SquadLeader(vector pos)
 	{
 		BotsServer srv = BotsServer.Get();
-		if (!srv || !srv.AliveBots())
+		if (!srv)
+			return null;
+		array<PlayerBase> squad = srv.AliveBots();
+		if (!squad)
 			return null;
 		PlayerBase leader = m_Bot;
 		bool heavy = m_Role == BotsRoleId.HEAVY;
 		float best = vector.Distance(pos, m_LastSeenPos);
-		foreach (PlayerBase mate : srv.AliveBots())
+		for (int member = 0; member < squad.Count(); member++)
 		{
-			if (!mate || mate == m_Bot || !mate.IsAlive() || vector.Distance(pos, mate.GetPosition()) > 30)
+			PlayerBase mate = squad.Get(member);
+			if (!mate || mate == m_Bot)
+				continue;
+			if (!mate.IsAlive() || vector.Distance(pos, mate.GetPosition()) > 30)
 				continue;
 			BotBrain brain = mate.Bots_GetBrain();
 			if (!brain || brain.m_CampId != m_CampId || brain.m_Target != m_Target)
