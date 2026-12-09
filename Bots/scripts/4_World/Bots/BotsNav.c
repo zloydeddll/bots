@@ -21,6 +21,8 @@ class BotsNavGrid
 	int W;                                       // 2R+1
 	bool Ready;
 	bool Busy;
+	int RetryAt;
+	protected int m_EmptyScans;
 
 	ref array<int> m_IX = new array<int>();      // cell of a node (from the centre)
 	ref array<int> m_IZ = new array<int>();
@@ -89,6 +91,16 @@ class BotsNavGrid
 				m_Stage = 1;
 				m_Next = 0;
 				m_Floors = m_Y.Count();
+				if (m_Floors == 0)
+				{
+					NavStop();
+					m_EmptyScans++;
+					int delay = 30000;
+					if (m_EmptyScans > 1)
+						delay = 180000;
+					RetryAt = GetGame().GetTime() + delay;
+					Print("[Bots] walk map of camp " + CampId + ": no floor geometry yet; will retry with a player nearby");
+				}
 			}
 			return;
 		}
@@ -352,6 +364,8 @@ class BotsNavGrid
 			return false;
 		string header;
 		int read = FGets(file, header);
+		string firstRecord;
+		int recordLength = FGets(file, firstRecord);
 		CloseFile(file);
 		if (read <= 0)
 			return false;
@@ -359,7 +373,7 @@ class BotsNavGrid
 		header.Split(" ", parts);
 		if (parts.Count() == 0 || parts[0] != "BOTSNAV")
 			return false;
-		if (!camp)
+		if (!camp || recordLength <= 0)
 			return true;
 		int radius = Math.Round(Math.Clamp(camp.Radius + camp.Aggro, 20, 150));
 		return !HeaderMatches(parts, camp.Pos, radius);
@@ -408,6 +422,8 @@ class BotsNavGrid
 			}
 		}
 		CloseFile(f);
+		if (m_Y.Count() == 0)
+			headOk = false;
 		if (!headOk)
 		{
 			m_IX.Clear();
@@ -468,7 +484,7 @@ class BotsNavGrid
 	// a way between «from» and «to» when one of them stands on a floor of the map. The other one either on a
 	// node too, or on the ground (then the way ends at the entry nearest to him: the navmesh does the rest).
 	// The way is given from «from» on
-	bool Route(vector from, vector to, array<vector> way)
+	bool Route(vector from, vector to, array<vector> way, vector avoid = "0 0 0")
 	{
 		way.Clear();
 		if (!Ready)
@@ -501,6 +517,13 @@ class BotsNavGrid
 		else
 		{
 			return false;
+		}
+		int blockedNode = -1;
+		if (avoid != vector.Zero)
+		{
+			blockedNode = NodeAt(avoid);
+			if (blockedNode == src || blockedNode == dst)
+				blockedNode = -1;
 		}
 		int n = m_Y.Count();
 		array<int> dist = new array<int>();
@@ -548,6 +571,8 @@ class BotsNavGrid
 						nb = -t - 1;
 						cost = 4;                    // a climb: a detour of a few steps is better
 					}
+					if (nb == blockedNode)
+						continue;
 					int nc = c + cost;
 					if (dist[nb] >= 0 && dist[nb] <= nc)
 						continue;

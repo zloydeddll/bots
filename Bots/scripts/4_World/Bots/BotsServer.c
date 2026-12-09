@@ -193,7 +193,7 @@ class BotsServer
 		}
 		array<Man> players = new array<Man>();
 		GetGame().GetPlayers(players);
-		UpdateNav();
+		UpdateNav(players);
 
 		foreach (BotsCamp camp : m_Cfg.Camps)
 		{
@@ -350,8 +350,8 @@ class BotsServer
 		return null;
 	}
 
-	// one map at a time is built (loaded ones are there at once); a moved / resized camp gets a new one
-	protected void UpdateNav()
+	// Build one map at a time, with a real player close enough to load the geometry.
+	protected void UpdateNav(array<Man> players)
 	{
 		bool busy = false;
 		foreach (int id, BotsNavGrid have : m_Nav)
@@ -364,20 +364,26 @@ class BotsServer
 			if (!camp.Enabled)
 				continue;
 			float want = Math.Clamp(camp.Radius + camp.Aggro, 20, 150);
-			BotsNavGrid nav;
+			BotsNavGrid nav = null;
 			if (m_Nav.Find(camp.Id, nav))
 			{
 				bool same = vector.Distance(nav.Center, camp.Pos) <= 1.0 && nav.R == Math.Round(want);
-				if (same)
+				if (!same)
+				{
+					nav.NavStop();
+					m_Nav.Remove(camp.Id);
 					continue;
-				nav.NavStop();
-				m_Nav.Remove(camp.Id);
-				continue;                        // a new one from the next second on
+				}
+				if (nav.Ready || nav.Busy || GetGame().GetTime() < nav.RetryAt)
+					continue;
 			}
-			if (busy)
+			if (busy || NearestPlayer(camp.Pos, players) > want + 60)
 				continue;
-			nav = new BotsNavGrid(camp.Id, camp.Pos, want);
-			m_Nav.Set(camp.Id, nav);
+			if (!nav)
+			{
+				nav = new BotsNavGrid(camp.Id, camp.Pos, want);
+				m_Nav.Set(camp.Id, nav);
+			}
 			nav.NavStart();
 			if (nav.Busy)
 				busy = true;
