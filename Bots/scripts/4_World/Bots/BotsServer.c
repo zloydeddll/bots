@@ -147,6 +147,7 @@ class BotsServer
 	protected void Load()
 	{
 		m_Cfg = new BotsConfig();
+		bool loadedConfig = false;
 		if (FileExist(FILE))
 		{
 			string err;
@@ -154,6 +155,7 @@ class BotsServer
 			if (JsonFileLoader<BotsConfig>.LoadFile(FILE, loaded, err))
 			{
 				m_Cfg = loaded;
+				loadedConfig = true;
 				CopyFile(FILE, DIR + "/bots_backup.json");
 			}
 			else
@@ -164,14 +166,18 @@ class BotsServer
 		}
 		m_Cfg.Complete();
 		Save();
+		if (loadedConfig)
+			PruneNavMaps();
 	}
 
-	protected void Save()
+	protected bool Save()
 	{
 		m_FriendGroups = null;
 		string err;
-		if (!JsonFileLoader<BotsConfig>.SaveFile(FILE, m_Cfg, err))
-			Print("[Bots] !!! cannot save bots.json: " + err);
+		if (JsonFileLoader<BotsConfig>.SaveFile(FILE, m_Cfg, err))
+			return true;
+		Print("[Bots] !!! cannot save bots.json: " + err);
+		return false;
 	}
 
 	// ---------------------------------------------------------------- every second
@@ -300,6 +306,41 @@ class BotsServer
 
 	// ---------------------------------------------------------------- walk maps of the camps
 
+	protected void PruneNavMaps()
+	{
+		string navDir = BotsNavGrid.DIR;
+		string name;
+		FileAttr attributes;
+		FindFileHandle handle = FindFile(navDir + "/camp_*.txt", name, attributes, FindFileFlags.DIRECTORIES);
+		if (!handle)
+			return;
+		array<string> obsolete = new array<string>();
+		while (name != "")
+		{
+			if (attributes != FileAttr.DIRECTORY && name.Length() > 9)
+			{
+				string idText = name.Substring(5, name.Length() - 9);
+				int campId = idText.ToInt();
+				if (campId > 0 && name == "camp_" + campId + ".txt")
+				{
+					string path = navDir + "/" + name;
+					if (BotsNavGrid.IsObsoleteCache(path, m_Cfg.Camp(campId)))
+						obsolete.Insert(path);
+				}
+			}
+			if (!FindNextFile(handle, name, attributes))
+				break;
+		}
+		CloseFindFile(handle);
+		foreach (string stale : obsolete)
+		{
+			if (DeleteFile(stale))
+				Print("[Bots] removed obsolete walk map: " + stale);
+			else
+				Print("[Bots] could not remove obsolete walk map: " + stale);
+		}
+	}
+
 	// the walk map of a camp (null while there is none yet)
 	BotsNavGrid Nav(int campId)
 	{
@@ -326,7 +367,7 @@ class BotsServer
 			BotsNavGrid nav;
 			if (m_Nav.Find(camp.Id, nav))
 			{
-				bool same = vector.Distance(nav.Center, camp.Pos) < 1.0 && nav.R == Math.Round(want);
+				bool same = vector.Distance(nav.Center, camp.Pos) <= 1.0 && nav.R == Math.Round(want);
 				if (same)
 					continue;
 				nav.NavStop();
@@ -878,7 +919,14 @@ class BotsServer
 			ResetCamp(delId);
 			m_States.Remove(delId);
 			m_Cfg.Camps.RemoveItem(gone);
-			Save();
+			BotsNavGrid removedMap;
+			if (m_Nav.Find(delId, removedMap))
+			{
+				removedMap.NavStop();
+				m_Nav.Remove(delId);
+			}
+			if (Save())
+				PruneNavMaps();
 			Msg(p, "Лагерь «" + gone.Name + "» удалён");
 			SendData(p);
 			return;
@@ -1001,7 +1049,18 @@ class BotsServer
 			m_Cfg.NextCampId++;
 			m_Cfg.Camps.Insert(camp);
 		}
-		Save();
+		BotsNavGrid previousMap;
+		if (m_Nav.Find(camp.Id, previousMap))
+		{
+			int radius = Math.Round(Math.Clamp(camp.Radius + camp.Aggro, 20, 150));
+			if (vector.Distance(previousMap.Center, camp.Pos) > 1.0 || previousMap.R != radius)
+			{
+				previousMap.NavStop();
+				m_Nav.Remove(camp.Id);
+			}
+		}
+		if (Save())
+			PruneNavMaps();
 		Msg(p, "Лагерь «" + camp.Name + "» сохранён (#" + camp.Id + ")");
 		SendData(p, camp.Id);
 	}

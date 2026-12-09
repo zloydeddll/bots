@@ -337,6 +337,34 @@ class BotsNavGrid
 		CloseFile(f);
 	}
 
+	protected static bool HeaderMatches(array<string> parts, vector center, int radius)
+	{
+		if (parts.Count() < 6 || parts[1].ToInt() != VERSION || parts[5].ToInt() != radius)
+			return false;
+		vector savedCenter = Vector(parts[2].ToFloat(), parts[3].ToFloat(), parts[4].ToFloat());
+		return vector.Distance(savedCenter, center) <= 1.0;
+	}
+
+	static bool IsObsoleteCache(string path, BotsCamp camp)
+	{
+		FileHandle file = OpenFile(path, FileMode.READ);
+		if (!file)
+			return false;
+		string header;
+		int read = FGets(file, header);
+		CloseFile(file);
+		if (read <= 0)
+			return false;
+		array<string> parts = new array<string>();
+		header.Split(" ", parts);
+		if (parts.Count() == 0 || parts[0] != "BOTSNAV")
+			return false;
+		if (!camp)
+			return true;
+		int radius = Math.Round(Math.Clamp(camp.Radius + camp.Aggro, 20, 150));
+		return !HeaderMatches(parts, camp.Pos, radius);
+	}
+
 	protected bool NavLoad()
 	{
 		string path = FilePath();
@@ -357,11 +385,8 @@ class BotsNavGrid
 			string kind = parts[0];
 			if (kind == "BOTSNAV")
 			{
-				if (parts.Count() < 6 || parts[1].ToInt() != VERSION || parts[5].ToInt() != R)
+				if (!HeaderMatches(parts, Center, R))
 					break;
-				vector was = Vector(parts[2].ToFloat(), parts[3].ToFloat(), parts[4].ToFloat());
-				if (vector.Distance(was, Center) > 1.0)
-					break;                           // the camp was moved: a new map
 				headOk = true;
 				continue;
 			}
