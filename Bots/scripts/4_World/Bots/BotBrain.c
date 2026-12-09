@@ -2290,7 +2290,7 @@ class BotBrain : Managed
 		float distance = BotsUtil.Dist2D(from, to);
 		if (distance > 4 || Math.AbsFloat(to[1] - from[1]) > 0.8 || !WalkClear(from, to))
 			return false;
-		float steps = Math.Max(1, Math.Ceil(distance / 0.65));
+		float steps = Math.Max(1.0, Math.Ceil(distance / 0.65));
 		for (int sample = 1; sample <= steps; sample++)
 		{
 			float fraction = sample;
@@ -2310,7 +2310,10 @@ class BotBrain : Managed
 		{
 			for (int side = -1; side <= 1; side += 2)
 			{
-				vector corner = pos + right * (side * step) - forward * 0.3;
+				float lateralOffset = step;
+				if (side < 0)
+					lateralOffset = -lateralOffset;
+				vector corner = pos + right * lateralOffset - forward * 0.3;
 				vector past = corner + forward * 1.6;
 				if (!DeckWalkClear(pos, corner) || !DeckWalkClear(corner, past))
 					continue;
