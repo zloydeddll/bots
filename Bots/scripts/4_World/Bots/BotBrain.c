@@ -705,6 +705,12 @@ class BotBrain : Managed
 		else
 			m_RaiseHold -= dt;
 		bool preparingClimb = m_AtStep || (m_ClimbPlan && vector.Distance(pos, m_ClimbFoot) < 1.2);
+		if (preparingClimb)
+		{
+			crouch = false;
+			prone = false;
+			m_LowFor = 0;
+		}
 		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone && !preparingClimb;   // sprinting / crawling: the gun down
 		if (m_ReloadIn >= 0 && m_State == BotBrainState.COMBAT && !walking)
 			crouch = true;            // reloading: down on one knee, a smaller target
@@ -2014,7 +2020,16 @@ class BotBrain : Managed
 				upMax = 0.8;                     // on the way up: a step higher than that is climbed first
 			float reach = 1.0;
 			if (m_NavUp)
-				reach = 0.55;                    // keep the approach to a narrow beam or landing
+			{
+				reach = 0.55;
+				int nextWaypoint = m_PathIdx + 1;
+				if (nextWaypoint < m_Path.Count())
+				{
+					vector after = m_Path[nextWaypoint];
+					if (after[1] > wp[1] + 0.8)
+						reach = 0.3;             // reach the foot before turning towards the climb
+				}
+			}
 			if (BotsUtil.Dist2D(pos, wp) > reach || wpDy > upMax)
 				return true;                     // (right under a point up on a floor: not there yet)
 			m_PathIdx++;
@@ -3456,7 +3471,10 @@ class BotBrain : Managed
 		// only facing the obstacle (the test looks straight ahead): turning first, the test as soon as
 		// he faces it (no 2 s wait for a test that could not work)
 		float off = BotsUtil.AngleDiff(yaw, m_Bot.GetOrientation()[0]);
-		if (Math.AbsFloat(off) > 30)
+		float climbAlignment = 30;
+		if (m_AtStep || m_ClimbPlan)
+			climbAlignment = 12;
+		if (Math.AbsFloat(off) > climbAlignment)
 			return false;
 		m_ClimbWait = 2;
 		if (m_AtStep || m_ClimbPlan)
@@ -3746,11 +3764,9 @@ class BotBrain : Managed
 		}
 		vector foot = s_RampWay[0];
 		PlanPath(foot);
-		if (m_Path.Count() == 0)
-		{
+		// The navmesh may stop short of the actual takeoff point.
+		if (m_Path.Count() == 0 || vector.Distance(m_Path[m_Path.Count() - 1], foot) > 0.15)
 			m_Path.Insert(foot);
-			m_PathIdx = 0;
-		}
 		for (int i = 1; i < s_RampWay.Count(); i++)
 			m_Path.Insert(s_RampWay[i]);
 		m_PathGoal = tp;
@@ -3778,10 +3794,9 @@ class BotBrain : Managed
 		else
 		{
 			PlanPath(way[0]);
-			if (m_Path.Count() == 0)
+			if (m_Path.Count() == 0 || vector.Distance(m_Path[m_Path.Count() - 1], way[0]) > 0.15)
 			{
 				m_Path.Insert(way[0]);
-				m_PathIdx = 0;
 			}
 		}
 		for (int i = 1; i < way.Count(); i++)
@@ -3828,9 +3843,8 @@ class BotBrain : Managed
 				float x = start[0] + nx;
 				float z = start[2] + nz;
 				float fy;
-				// a step down of up to 2.5 m counts too: the bot climbs it back up, as a player does
-				// (onto a lower deck / beam first, then on up to the platform)
-				if (!FloorAtWide(x, z, cur[1] + 1.0, cur[1] - 2.5, fy))
+				// Include ledges up to the vanilla high-climb limit.
+				if (!FloorAtWide(x, z, cur[1] + 1.0, cur[1] - 2.7, fy))
 					continue;
 				float rise = fy - cur[1];
 				if (rise > 0.9)
