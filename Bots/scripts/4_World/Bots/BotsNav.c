@@ -51,14 +51,21 @@ class BotsNavGrid
 
 	// ---------------------------------------------------------------- building
 
+	bool LoadSaved()
+	{
+		if (Ready)
+			return true;
+		if (!NavLoad())
+			return false;
+		Ready = true;
+		Print("[Bots] walk map of camp " + CampId + " loaded: " + m_Y.Count() + " places");
+		return true;
+	}
+
 	void NavStart()
 	{
-		if (NavLoad())
-		{
-			Ready = true;
-			Print("[Bots] walk map of camp " + CampId + " loaded: " + m_Y.Count() + " places");
+		if (LoadSaved())
 			return;
-		}
 		Busy = true;
 		m_Stage = 0;
 		m_Next = 0;

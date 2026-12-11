@@ -104,6 +104,7 @@ class BotBrain : Managed
 
 	// shooting
 	float m_FireIn;
+	float m_DeckFireRetryIn;
 	int m_BurstLeft;
 	float m_ReloadIn = -1;
 	float m_BlockedFor;
@@ -191,6 +192,8 @@ class BotBrain : Managed
 		m_FlashIn -= dt;
 		if (m_State == BotBrainState.COMBAT && m_Target)
 		{
+			m_FireIn = Math.Max(0, m_FireIn - dt);
+			m_DeckFireRetryIn = Math.Max(0, m_DeckFireRetryIn - dt);
 			Siege(dt);
 			TryFlash();
 		}
@@ -212,9 +215,136 @@ class BotBrain : Managed
 		float wantPitch = 0;
 		bool pitch = false;
 		bool walking = false;
+		bool aimToShoot = false;
+		bool fireFromAscent = false;
 
 		bool crouch = false;
-		if (m_State == BotBrainState.COMBAT && m_Target)
+		bool postScanning = false;
+		bool inDeepWater = m_Bot.IsSwimming() || DeepWater(pos);
+		bool highPost = !inDeepWater && (m_Role == BotsRoleId.SNIPER || m_Role == BotsRoleId.RIFLEMAN) && MaintainHighPost(dt, pos);
+		if (inDeepWater)
+		{
+			vector exitWater;
+			if (FindWaterExit(pos, dt, exitWater))
+			{
+				speed = 2;
+				wantYaw = (exitWater - pos).VectorToAngles()[0];
+				turn = true;
+			}
+			m_Path.Clear();
+			m_PathIdx = 0;
+			m_NavUp = false;
+			m_ReplanIn = 0;
+			m_WaitIn = 0;
+		}
+		else if (highPost)
+		{
+			if (m_PostRecoveryFor > 0)
+			{
+				walking = true;
+				speed = 1;
+			}
+			else if (m_Perched)
+			{
+				if (m_Target && m_Sees)
+				{
+					m_PostScanReady = false;
+					vector postShot = AimPoint(m_Target) + m_Offset - EyePos();
+					wantYaw = postShot.VectorToAngles()[0];
+					wantPitch = Math.Atan2(postShot[1], Math.Max(0.1, BotsUtil.Dist2D(postShot, vector.Zero))) * Math.RAD2DEG;
+					turn = true;
+					pitch = true;
+					raise = true;
+				}
+				else
+				{
+					wantYaw = ScanHighPost(dt);
+					wantPitch = -3;
+					turn = true;
+					pitch = true;
+					postScanning = true;
+				}
+			}
+			else if (m_PostProvenClimb && m_ClimbPlan)
+			{
+				walking = true;
+				speed = 2;
+				m_ClimbGoFor += dt;
+				float approachDistance = BotsUtil.Dist2D(pos, m_ClimbFoot);
+				if (approachDistance < 2)
+					speed = 1;
+				if (m_ClimbGoFor > 18)
+				{
+					AbandonLift();
+					RememberFailedPostEntrance();
+				}
+				else if (approachDistance < 0.5 && Math.AbsFloat(pos[1] - m_ClimbFoot[1]) < 0.7)
+				{
+					speed = 0;
+					m_Path.Clear();
+					wantYaw = m_LearnedClimbYaw;
+					turn = true;
+					if (Math.AbsFloat(BotsUtil.AngleDiff(wantYaw, m_Bot.GetOrientation()[0])) <= 12)
+					{
+						vector liftForward = Vector(wantYaw, 0, 0).AnglesToVector();
+						if (!MateInLane(pos, liftForward, dt))
+							StartLift(wantYaw);
+					}
+				}
+				else if (m_Path.Count() == 0 && m_ReplanIn <= 0)
+				{
+					m_ReplanIn = 1;
+					array<vector> entryApproach = new array<vector>();
+					if (HighPostEntryPath(pos, m_ClimbFoot, entryApproach))
+					{
+						foreach (vector entryPoint : entryApproach)
+							m_Path.Insert(entryPoint);
+						m_PathIdx = 0;
+						m_PathGoal = m_ClimbFoot;
+					}
+					else
+					{
+						AbandonLift();
+						RememberFailedPostEntrance();
+					}
+				}
+			}
+			else if (m_NavUp)
+			{
+				walking = true;
+				speed = 2;
+				NavUpStep(dt, pos);
+			}
+			else if (m_LadderIdx >= 0)
+			{
+				walking = true;
+				speed = 1;
+				bool ladderBusy = PostLadderBusy();
+				if (!ladderBusy)
+					m_LadderApproachFor += dt;
+				if (m_LadderApproachFor > 18)
+				{
+					m_LadderFailed = m_Ladder;
+					ClearLadder();
+					m_HighPostActive = false;
+					m_HighPostRetry = 4;
+				}
+				else
+				{
+					speed = 0;
+					m_Path.Clear();
+					vector postLadder = m_LadderTop - pos;
+					// Vertical ladders can have matching X/Z coordinates at their ends.
+					if (BotsUtil.Dist2D(pos, m_LadderBottom) > 0.15)
+						postLadder = m_LadderBottom - pos;
+					wantYaw = postLadder.VectorToAngles()[0];
+					turn = true;
+					if (!ladderBusy && Math.AbsFloat(BotsUtil.AngleDiff(wantYaw, m_Bot.GetOrientation()[0])) < 25)
+						TryLadder();
+				}
+			}
+		}
+		else if (m_State == BotBrainState.COMBAT && m_Target)
 		{
 			m_Suppressing = false;
 			m_LeaderCheckIn -= dt;
@@ -226,10 +356,26 @@ class BotBrain : Managed
 			PlayerBase leader = m_SquadLeader;
 			bool follow = false;
 			bool hasAscent = m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan;
-			if (leader && leader.IsAlive() && !m_Searching && !hasAscent)
+			if (leader && leader.IsAlive())
 			{
 				float heightGap = Math.AbsFloat(leader.GetPosition()[1] - pos[1]);
-				follow = heightGap < 0.8 || (m_FollowingLeader && heightGap < 1.2);
+				BotBrain leadBrain = leader.Bots_GetBrain();
+				bool heavyLeads = leadBrain && leadBrain.m_Role == BotsRoleId.HEAVY;
+				if (heavyLeads && heightGap <= 1.2 && (!m_Above || (!hasAscent && leadBrain.m_Path.Count() > 0)))
+				{
+					follow = true;
+					if (hasAscent)
+					{
+						m_NavUp = false;
+						m_ClimbPlan = false;
+						ClearLadder();
+						m_Path.Clear();
+						m_ReplanIn = 0;
+						hasAscent = false;
+					}
+				}
+				else if (!heavyLeads && !m_Searching && !hasAscent && !m_Above)
+					follow = heightGap < 0.8 || (m_FollowingLeader && heightGap < 1.2);
 			}
 			if (follow != m_FollowingLeader)
 			{
@@ -251,11 +397,18 @@ class BotBrain : Managed
 			}
 			vector aimAt = AimPoint(m_Target);
 			float dist = vector.Distance(pos, aimAt);
-			if (m_Searching && !m_Above && !m_Sees)
+			if ((hasAscent || follow) && aboveGround > 1.5 && m_DeckFireRetryIn <= 0 && m_Sees && dist <= m_Range && m_Tactic != BotTactic.HIDE && HasGun())
+			{
+				// Fire from the landing while the target is exposed. Keep the route for when it goes out of sight.
+				fireFromAscent = true;
+				aimToShoot = true;
+				m_NavUpStall = 0;
+			}
+			else if (m_Searching && !m_Above && !m_Sees && !follow)
 			{
 				SearchStep(dt, pos);
 				walking = true;
-				speed = 1;
+				speed = 2;
 				raise = true;
 			}
 			else if (follow)
@@ -266,9 +419,7 @@ class BotBrain : Managed
 				if (m_FollowMoving)
 				{
 					walking = true;
-					speed = 1;
-					if (leadGap > 4)
-						speed = 2;
+					speed = 2;
 					if (m_DetourFor <= 0 && m_ReplanIn <= 0 && (m_Path.Count() == 0 || vector.Distance(m_PathGoal, leadPos) > 1.5))
 						PlanPath(leadPos);
 				}
@@ -287,6 +438,16 @@ class BotBrain : Managed
 					pitch = true;
 					raise = true;
 				}
+			}
+			else if (m_Role == BotsRoleId.HEAVY && aboveGround > 1.5 && !hasAscent && !m_Above && !m_Sees && BotsUtil.Dist2D(pos, m_LastSeenPos) > 2)
+			{
+				// Continue across the landing towards the last known position.
+				m_ChaseHold = 0;
+				m_Tactic = BotTactic.NONE;
+				if (m_ReplanIn <= 0 && (m_Path.Count() == 0 || vector.Distance(m_PathGoal, m_LastSeenPos) > 1.0))
+					PlanPath(m_LastSeenPos);
+				walking = true;
+				speed = 2;
 			}
 			else if (m_Tactic == BotTactic.MOVE && !m_Above)
 			{
@@ -312,11 +473,6 @@ class BotBrain : Managed
 				if (m_Role == BotsRoleId.HEAVY)
 					speed = 3;
 				NavUpStep(dt, pos);
-				if (m_NavUp && vector.Distance(pos, m_NavUpGoal) < 6)
-				{
-					speed = 1;
-					raise = true;
-				}
 			}
 			else if (m_ClimbPlan)
 			{
@@ -329,7 +485,7 @@ class BotBrain : Managed
 				float footReach = 0.9;
 				if (m_LearnedClimb)
 					footReach = 0.4;
-				if (m_ClimbGoFor > 20)
+				if (m_ClimbGoFor > 12)
 				{
 					m_ClimbFailed = m_ClimbTop;
 					m_ClimbPlan = false;     // could not get to it
@@ -407,18 +563,9 @@ class BotBrain : Managed
 			}
 			else if (m_Sees && dist <= m_Range)
 			{
-				// stand and shoot; a rifleman with no cover goes down on one knee (a smaller target)
-				raise = true;
+				aimToShoot = true;
 				if (m_Role == BotsRoleId.RIFLEMAN && m_Tactic == BotTactic.NONE)
 					crouch = true;
-				vector shot = aimAt + m_Offset;
-				vector eye = EyePos();
-				vector toShot = shot - eye;
-				wantYaw = toShot.VectorToAngles()[0];
-				turn = true;
-				float flat = Math.Sqrt(toShot[0] * toShot[0] + toShot[2] * toShot[2]);
-				wantPitch = Math.Atan2(toShot[1], flat) * Math.RAD2DEG;
-				pitch = true;
 				m_Path.Clear();
 			}
 			else if (m_Tactic == BotTactic.COVER || m_Tactic == BotTactic.HOLD)
@@ -484,11 +631,9 @@ class BotBrain : Managed
 				else if (m_ReplanIn <= 0)
 					ReplanIfBetter(goal);
 				walking = true;
-				speed = 1;              // closing in step by step, the gun up
+				speed = 2;
 				raise = true;
 				float toGoal = BotsUtil.Dist2D(pos, goal);
-				if (toGoal > 40)
-					speed = 2;
 				if (toGoal > 90 && AheadOfGroup(pos) < 8)
 					speed = 3;          // very far: running there
 				if (BotsUtil.Dist2D(pos, m_LastSeenPos) < 6)
@@ -507,7 +652,7 @@ class BotBrain : Managed
 				// where he was seen last and he is gone: combing the place round it, the gun up
 				SearchStep(dt, pos);
 				walking = true;
-				speed = 1;
+				speed = 2;
 				raise = true;
 			}
 			else if (m_Sees)
@@ -515,6 +660,15 @@ class BotBrain : Managed
 				vector toSeen = m_LastSeenPos - pos;
 				wantYaw = toSeen.VectorToAngles()[0];
 				turn = true;
+			}
+			if (aimToShoot)
+			{
+				vector toShot = ShotPoint() + m_Offset - EyePos();
+				wantYaw = toShot.VectorToAngles()[0];
+				wantPitch = Math.Atan2(toShot[1], Math.Max(0.1, BotsUtil.Dist2D(toShot, vector.Zero))) * Math.RAD2DEG;
+				turn = true;
+				pitch = true;
+				raise = true;
 			}
 		}
 		else
@@ -562,36 +716,6 @@ class BotBrain : Managed
 
 		if (walking)
 			OpenNearDoors(dt);
-		bool prone = false;
-		if (walking && speed > 0)
-		{
-			// a low way (under pipes, a platform, a half-open gate): ducked or crawling while it lasts
-			m_LowIn -= dt;
-			if (m_LowIn <= 0)
-			{
-				m_LowIn = 0.4;
-				int low = LowAhead(wantYaw);
-				if (low > 0)
-				{
-					m_LowStance = low;
-					m_LowFor = 1.6;
-				}
-			}
-			m_LowFor -= dt;
-			if (m_LowFor > 0)
-			{
-				if (m_LowStance == 2)
-				{
-					prone = true;
-					speed = Math.Min(speed, 2);
-				}
-				else
-				{
-					crouch = true;
-					speed = Math.Min(speed, 2);
-				}
-			}
-		}
 		if (walking)
 		{
 			if (m_DetourFor > 0)
@@ -614,48 +738,84 @@ class BotBrain : Managed
 				float flatWp = Math.Max(0.5, BotsUtil.Dist2D(pos, wp));
 				m_WpSlope = Math.Clamp(toWp[1] / flatWp, -1.2, 1.2);   // stairs, a ramp: up or down
 				wantYaw = toWp.VectorToAngles()[0];
-				if (!m_NavUp && aboveGround < 1.5)
+				if (m_PostRecoveryFor <= 0 && (!m_NavUp || m_HighPostActive) && aboveGround < 1.5)
 					wantYaw = KeepApart(pos, wantYaw, dt);
 				turn = true;
 				// on the way up, at the foot of a step to climb: against it, no walking round it
 				bool stepUp = m_NavUp && toWp[1] > 0.8 && BotsUtil.Dist2D(pos, wp) < 2.0;
-				if (!stepUp && m_StepAhead)
-					stepUp = true;                   // he is a step higher and something is right ahead: climb it
 				m_StepFor += dt;
 				if (!stepUp)
 					m_StepFor = 0;
-				m_AtStep = stepUp && m_StepFor < 6;  // (6 s at it at most: then round it, as before)
+				m_LowIn -= dt;
+				if (m_LowIn <= 0)
+				{
+					m_LowIn = 0.2;
+					int observedLow = LowAhead(wantYaw);
+					if (observedLow == m_LowStance)
+					{
+						m_LowCandidate = observedLow;
+						m_LowConfirm = 0;
+					}
+					else
+					{
+						if (observedLow != m_LowCandidate)
+						{
+							m_LowCandidate = observedLow;
+							m_LowConfirm = 0;
+						}
+						m_LowConfirm++;
+						int needed = 2;
+						if (observedLow == 0)
+							needed = 3;
+						if (m_LowConfirm >= needed)
+						{
+							m_LowStance = observedLow;
+							m_LowConfirm = 0;
+						}
+					}
+				}
+				bool postStep = m_HighPostActive && stepUp && m_PathIdx > 0;
+				m_AtStep = stepUp && m_StepFor < 4 && (postStep || (m_LowStance == 0 && m_LowCandidate == 0));
 				if (m_AtStep)
 				{
 					wantYaw = toWp.VectorToAngles()[0];
 					speed = Math.Min(speed, 1);
+					if (postStep)
+					{
+						speed = 0;
+						m_LowStance = 0;
+						m_LowCandidate = 0;
+						m_LowConfirm = 0;
+					}
 				}
 				// a wall / fence right ahead: walk round it
 				m_FeelIn -= dt;
 				if (m_FeelIn <= 0)
 				{
 					m_FeelIn = 0.25;
-					m_StepAhead = false;
-					if (m_UpBit && BotsUtil.Dist2D(pos, m_LastSeenPos) < 8)
-						m_StepAhead = Blocked(wantYaw);
 					if (m_AvoidFor <= 0 && m_DoorWait <= 0)
 					{
 						if (OpenDoorAhead(wantYaw))
-							m_DoorWait = 0.9;                // the door swings open: wait
-						else if (!m_ClimbPlan && (m_AtStep || m_UpBit) && m_ClimbWait <= 0 && TryClimb(wantYaw))
-							return;                          // let the climb command control movement
-						else if (m_AtStep)
-							m_AvoidFor = 0;                  // a step to climb: stays at it, the test again soon
-						else if (Blocked(wantYaw))
 						{
-							if (aboveGround > 1.5)
+							m_DoorWait = 0.9;                // the door swings open: wait
+						}
+						else
+						{
+							bool blockedAhead = m_LowStance == 0 && m_LowCandidate == 0 && Blocked(wantYaw);
+							bool canTryClimb = m_PostRecoveryFor <= 0 && (m_AtStep || (blockedAhead && (m_UpBit || ((!m_NavUp || m_HighPostActive) && aboveGround <= 1.5))));
+							if (!m_ClimbPlan && canTryClimb && TryClimb(wantYaw))
+								return;                      // let the climb command control movement
+							if (blockedAhead && !m_AtStep && m_PostRecoveryFor <= 0)
 							{
-								if (m_DetourFor <= 0)
-									StartDeckDetour(pos, wantYaw);
-							}
-							else if (!m_NavUp && (m_ClimbPlan || !TryClimb(wantYaw)) && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
-							{
-								StartAvoid(wantYaw);
+								if (aboveGround > 1.5)
+								{
+									if (m_DetourFor <= 0)
+										StartDeckDetour(pos, wantYaw);
+								}
+								else if ((!m_NavUp || m_HighPostActive) && m_DetourFor <= 0 && (m_EntryStage == 2 || !StartDetour(pos, wantYaw)))
+								{
+									StartAvoid(wantYaw);
+								}
 							}
 						}
 					}
@@ -676,6 +836,15 @@ class BotBrain : Managed
 
 		if (m_ClimbStarted)
 			return;
+		bool prone = false;
+		if (walking && m_LowCandidate > 0)
+			speed = Math.Min(speed, 1);
+		if (walking && !m_AtStep && m_LowStance > 0)
+		{
+			prone = m_LowStance == 2;
+			crouch = !prone;
+			speed = Math.Min(speed, 1);
+		}
 		if (m_DoorWait > 0)
 		{
 			m_DoorWait -= dt;
@@ -683,7 +852,7 @@ class BotBrain : Managed
 		}
 		if (m_ClimbWait > 0)
 			m_ClimbWait -= dt;
-		Aim(hic, dt, turn, wantYaw, pitch, wantPitch);
+		Aim(hic, dt, turn, wantYaw, pitch, wantPitch, postScanning);
 		// first turn, then walk (otherwise they walk sideways into walls)
 		if (turn && Math.AbsFloat(m_AimErrYaw) > 45 && !raise)
 			speed = 0;
@@ -700,18 +869,54 @@ class BotBrain : Managed
 			{
 				vector nearStep = pos + forward * 0.45;
 				vector nextStep = pos + forward * 0.8;
-				float floorY;
-				bool hasSupport = FloorAt(nearStep[0], nearStep[2], pos[1] + 0.65, pos[1] - 0.85, floorY);
-				if (!hasSupport)
-					hasSupport = FloorAt(nextStep[0], nextStep[2], pos[1] + 0.75, pos[1] - 0.85, floorY);
-				stalledAtEdge = !hasSupport;
+				float nearFloor;
+				float nextFloor;
+				bool nearSupport = FloorAt(nearStep[0], nearStep[2], pos[1] + 0.65, pos[1] - 0.85, nearFloor);
+				bool nextSupport = FloorAt(nextStep[0], nextStep[2], pos[1] + 0.75, pos[1] - 0.85, nextFloor);
+				stalledAtEdge = !nearSupport && !nextSupport;
 				if (stalledAtEdge)
 					speed = 0;
 				else
-					speed = Math.Min(speed, 1);
+				{
+					float deckSpeed = 1;
+					if (m_State == BotBrainState.COMBAT && speed > 1 && nearSupport && nextSupport && Math.AbsFloat(nextFloor - pos[1]) < 0.25)
+					{
+						vector jogStep = pos + forward * 1.3;
+						float jogFloor;
+						if (FloorAt(jogStep[0], jogStep[2], pos[1] + 0.25, pos[1] - 0.3, jogFloor))
+							deckSpeed = 2;
+					}
+					speed = Math.Min(speed, deckSpeed);
+				}
 			}
 		}
-		CheckStuck(dt, speed, wantYaw, stalledAtEdge);
+		if (!inDeepWater && walking && speed > 0)
+		{
+			vector waterAhead = pos + Vector(wantYaw, 0, 0).AnglesToVector() * 0.8;
+			waterAhead[1] = pos[1] + m_WpSlope * 0.8;
+			if (DeepWater(waterAhead))
+			{
+				speed = 0;
+				m_BlockedAscent = waterAhead;
+				m_BlockedAscentUntil = GetGame().GetTime() + 18000;
+				m_Path.Clear();
+				m_PathIdx = 0;
+				m_NavUp = false;
+				m_ReplanIn = 0;
+				m_UpSearchIn = 0;
+				m_WaitIn = 0;
+			}
+		}
+		if (!inDeepWater)
+		{
+			if (m_HighPostActive && !m_Perched)
+			{
+				if (CheckHighPostMotion(dt, pos, walking, speed, wantYaw))
+					speed = 0;
+			}
+			else
+				CheckStuck(dt, speed, wantYaw, stalledAtEdge);
+		}
 
 		// in a fight the gun stays up the whole time (also crouched and on the run), and it is not lowered
 		// for a short moment: every lowering and raising again is a long animation with the gun down
@@ -726,9 +931,12 @@ class BotBrain : Managed
 		{
 			crouch = false;
 			prone = false;
-			m_LowFor = 0;
+			m_LowIn = 0;
+			m_LowStance = 0;
+			 m_LowCandidate = 0;
+			 m_LowConfirm = 0;
 		}
-		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone && !preparingClimb;   // sprinting / crawling: the gun down
+		raise = m_RaiseHold > 0 && HasGun() && speed < 3 && !prone && !preparingClimb && !(walking && m_LowStance > 0) && !(m_HighPostActive && !m_Perched) && !inDeepWater;   // sprinting / crawling: the gun down
 		if (m_ReloadIn >= 0 && m_State == BotBrainState.COMBAT && !walking)
 			crouch = true;            // reloading: down on one knee, a smaller target
 		bool aimPose = AimPose(raise && speed == 0 && !walking, crouch, dt);
@@ -741,7 +949,7 @@ class BotBrain : Managed
 		if (raise && (m_Sees || m_Suppressing) && m_State == BotBrainState.COMBAT)
 		{
 			m_AimingFor += dt;
-			Shoot(dt);
+			Shoot(fireFromAscent);
 		}
 		else
 		{
@@ -892,14 +1100,21 @@ class BotBrain : Managed
 				}
 				// up on a platform / roof: right under him (through the gaps of the floor) no standing and aiming
 				// upwards - a way up to him, or a place farther off where he can really be shot
-				float above = m_LastSeenPos[1] - m_Bot.GetPosition()[1];
-				float horizontal = BotsUtil.Dist2D(m_Bot.GetPosition(), m_LastSeenPos);
+				vector current = m_Bot.GetPosition();
+				float above = m_LastSeenPos[1] - current[1];
+				float horizontal = BotsUtil.Dist2D(current, m_LastSeenPos);
 				bool ascending = m_Above && (m_NavUp || m_LadderIdx >= 0 || m_ClimbPlan);
-				m_Above = above > 2.2 || (m_Above && above > 0.8);
+				float nearLevel = 0.8;
+				if (current[1] - GetGame().SurfaceY(current[0], current[2]) > 1.5)
+					nearLevel = 1.2;
+				m_Above = above > 2.2 || (m_Above && above > nearLevel);
 				m_Sees = vis;
 				if (vis && m_Above && horizontal < above * 1.4)
-					m_Sees = false;
-				if (!m_Above)
+				{
+					float ground = GetGame().SurfaceY(current[0], current[2]);
+					m_Sees = current[1] - ground > 1.5;
+				}
+				if (!m_Above && !m_HighPostActive)
 				{
 					if (!vis && !m_Searching && Math.AbsFloat(above) < 1.0 && horizontal < 8)
 					{
@@ -921,7 +1136,7 @@ class BotBrain : Managed
 					if (!m_ClimbForSniper)
 						m_ClimbPlan = false;
 				}
-				else if (!m_Sees || horizontal < 25)
+				else if (!m_HighPostActive && (!m_Sees || horizontal < 25))
 				{
 					PlanWayUp();
 				}
@@ -1217,14 +1432,16 @@ class BotBrain : Managed
 		m_Searching = false;
 		m_Flanking = false;
 		m_FlankIn = Math.RandomFloat(6, 12);
-		m_FireIn = Math.RandomFloat(0.4, 1.2);   // a moment to react
+		m_FireIn = Math.RandomFloat(0.25, 0.65);
+		m_DeckFireRetryIn = 0;
 		if (m_Tactic != BotTactic.HIDE && !(m_Tactic == BotTactic.MOVE && m_TacticAfter == BotTactic.HIDE))
 		{
 			m_Tactic = BotTactic.NONE;
 			m_TacticIn = Math.RandomFloat(0.5, 2.0);
 		}
 		m_AimingFor = 0;
-		m_Path.Clear();
+		if (!m_HighPostActive)
+			m_Path.Clear();
 		NewOffset();
 	}
 
@@ -1269,6 +1486,16 @@ class BotBrain : Managed
 
 	protected void DropTarget()
 	{
+		if (m_HighPostActive)
+		{
+			m_Target = null;
+			m_Sees = false;
+			m_Above = false;
+			m_Searching = false;
+			m_State = BotBrainState.PATROL;
+			m_RaiseHold = 0;
+			return;
+		}
 		ClearLadder();
 		m_NavUp = false;
 		m_Searching = false;
@@ -2057,12 +2284,14 @@ class BotBrain : Managed
 			if (m_NavUp)
 			{
 				reach = 0.55;
+				if (m_HighPostActive && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) < 1.5)
+					reach = 1.0;
 				int nextWaypoint = m_PathIdx + 1;
 				if (nextWaypoint < m_Path.Count())
 				{
 					vector after = m_Path[nextWaypoint];
 					if (after[1] > wp[1] + 0.8)
-						reach = 0.3;             // reach the foot before turning towards the climb
+						reach = 0.45;            // reach the foot before turning towards the climb
 				}
 			}
 			if (m_ClimbPlan && m_PathIdx == m_Path.Count() - 1)
@@ -2082,7 +2311,7 @@ class BotBrain : Managed
 
 	protected void TickWait(float dt)
 	{
-		if (m_State != BotBrainState.PATROL || m_Path.Count() > 0 || m_Life != LIFE_PATROL)
+		if (m_HighPostActive || m_State != BotBrainState.PATROL || m_Path.Count() > 0 || m_Life != LIFE_PATROL)
 			return;
 		m_WaitIn -= dt;
 		if (m_WaitIn > 0)
@@ -2108,6 +2337,8 @@ class BotBrain : Managed
 				to[2] = m_Home[2] + Math.Sin(ang) * r;
 			}
 			to[1] = GetGame().SurfaceY(to[0], to[2]);
+			if (DeepWater(to))
+				continue;
 			if (!world)
 			{
 				PlanPath(to);
@@ -2116,7 +2347,7 @@ class BotBrain : Managed
 			vector onMesh;
 			if (!world.SampleNavmeshPosition(to, 2, s_Filter, onMesh))
 				continue;
-			if (BotsUtil.Dist2D(onMesh, from) < 4)
+			if (BotsUtil.Dist2D(onMesh, from) < 4 || DeepWater(onMesh))
 				continue;
 			if (!PlanPathStrict(onMesh))
 				continue;
@@ -2126,6 +2357,65 @@ class BotBrain : Managed
 	}
 
 	// like PlanPath, but only a real path over the navmesh that ends at the goal counts
+	static const float MAX_WADE_DEPTH = 0.65;
+	float m_WaterExitIn;
+	vector m_WaterExit;
+	bool m_HasWaterExit;
+
+	protected bool DeepWater(vector at)
+	{
+		return GetGame().GetWaterDepth(at) > MAX_WADE_DEPTH;
+	}
+
+	protected bool WaterSafeSegment(vector from, vector to)
+	{
+		float steps = Math.Max(1.0, Math.Ceil(BotsUtil.Dist2D(from, to) / 1.2));
+		for (int sample = 1; sample <= steps; sample++)
+		{
+			float fraction = sample;
+			if (DeepWater(from + (to - from) * (fraction / steps)))
+				return false;
+		}
+		return true;
+	}
+
+	protected bool WaterSafePath(array<vector> route)
+	{
+		for (int step = 1; step < route.Count(); step++)
+		{
+			if (!WaterSafeSegment(route[step - 1], route[step]))
+				return false;
+		}
+		return true;
+	}
+
+	protected bool FindWaterExit(vector pos, float dt, out vector exitPoint)
+	{
+		m_WaterExitIn -= dt;
+		if (m_WaterExitIn <= 0)
+		{
+			m_WaterExitIn = 2;
+			m_HasWaterExit = false;
+			for (int radius = 2; radius <= 50 && !m_HasWaterExit; radius += 3)
+			{
+				for (int sector = 0; sector < 12; sector++)
+				{
+					float angle = sector * 30;
+					float reach = radius;
+					vector point = pos + Vector(angle, 0, 0).AnglesToVector() * reach;
+					point[1] = GetGame().SurfaceY(point[0], point[2]);
+					if (DeepWater(point))
+						continue;
+					m_WaterExit = point;
+					m_HasWaterExit = true;
+					break;
+				}
+			}
+		}
+		exitPoint = m_WaterExit;
+		return m_HasWaterExit;
+	}
+
 	protected bool PlanPathStrict(vector goal)
 	{
 		m_Path.Clear();
@@ -2140,7 +2430,7 @@ class BotBrain : Managed
 		array<vector> found = new array<vector>();
 		if (!world.FindPath(from, goal, s_Filter, found) || found.Count() < 2)
 			return false;
-		if (BotsUtil.Dist2D(found[found.Count() - 1], goal) > 1.5)
+		if (BotsUtil.Dist2D(found[found.Count() - 1], goal) > 1.5 || !WaterSafePath(found))
 			return false;        // the path ends short of it: the place is cut off
 		foreach (vector p : found)
 			m_Path.Insert(p);
@@ -2196,7 +2486,7 @@ class BotBrain : Managed
 			if (world.SampleNavmeshPosition(to, 6, s_Filter, onMeshTo))
 				to = onMeshTo;
 			array<vector> found = new array<vector>();
-			if (world.FindPath(from, to, s_Filter, found) && found.Count() > 1)
+			if (world.FindPath(from, to, s_Filter, found) && found.Count() > 1 && WaterSafePath(found))
 			{
 				foreach (vector p : found)
 					m_Path.Insert(p);
@@ -2210,7 +2500,7 @@ class BotBrain : Managed
 			Print("[Bots] no navmesh path from " + from + " to " + to + ": straight only if nothing is in the way");
 		}
 		// no way there: straight only over open ground; behind a fence / wall it stands and watches
-		if (!Blocks(m_Bot.GetPosition() + Vector(0, 1.0, 0), to + Vector(0, 1.0, 0)))
+		if (!DeepWater(to) && WaterSafeSegment(m_Bot.GetPosition(), to) && !Blocks(m_Bot.GetPosition() + Vector(0, 1.0, 0), to + Vector(0, 1.0, 0)))
 			m_Path.Insert(to);
 	}
 
@@ -2395,16 +2685,21 @@ class BotBrain : Managed
 				AbandonLift();
 			return;
 		}
-		if (m_Above && m_Target)
+		if ((m_Above && m_Target) || m_HighPostActive)
 			RememberClimbEntry(landing);
+		if (m_PostProvenClimb)
+			m_HighPostGoal = landing;
 		if (m_ClimbPlan)
 			FinishClimb();
 		m_ClimbWait = 0;
 		m_StepFor = 0;
-		m_StepAhead = false;
-		m_LowFor = 0;
+		m_LowIn = 0;
+		m_LowStance = 0;
+			 m_LowCandidate = 0;
+			 m_LowConfirm = 0;
 		m_AvoidFor = 0;
 		m_DetourFor = 0;
+		m_ThinkIn = 0;              // refresh visibility from the new level immediately
 		int next = -1;
 		if (m_NavUp)
 			next = DeckRoutePoint(landing, m_Path, m_PathIdx);
@@ -2422,7 +2717,6 @@ class BotBrain : Managed
 			m_NavUpCool = 0;
 			m_UpSearchIn = 0;
 			m_ReplanIn = 0;
-			m_ThinkIn = 0;
 		}
 	}
 
@@ -2479,17 +2773,19 @@ class BotBrain : Managed
 					sgn = -first;
 				vector along = back + side * (sgn * k);
 				along[1] = GetGame().SurfaceY(along[0], along[2]);
-				if (!WalkClear(back, along))
+				if (!WaterSafeSegment(back, along) || !WalkClear(back, along))
 					continue;                    // that way the wall turns / something is in the way
 				vector past = along + dir * 4;
 				past[1] = GetGame().SurfaceY(past[0], past[2]);
-				if (!WalkClear(along, past))
+				if (!WaterSafeSegment(along, past) || !WalkClear(along, past))
 					continue;                    // the wall still goes on here
 				int at = m_PathIdx;
 				if (at > m_Path.Count())
 					at = m_Path.Count();
 				m_Path.InsertAt(past, at);
 				m_Path.InsertAt(along, at);
+				if (m_NavUp)
+					m_NavUpBest = PathLength(pos, m_Path, m_PathIdx);
 				m_DetourFor = 4 + k * 0.6;
 				m_AvoidFor = 0;
 				return true;
@@ -2772,7 +3068,8 @@ class BotBrain : Managed
 			if (BotsUtil.Dist2D(m_LastSeenPos, foePos) > 1.5)
 			{
 				m_LastSeenPos = foePos;          // heard him: the steps, the door
-				m_Path.Clear();
+				if (!m_NavUp && !m_ClimbPlan && m_LadderIdx < 0)
+					m_Path.Clear();
 			}
 		}
 	}
@@ -3057,6 +3354,859 @@ class BotBrain : Managed
 
 	// ---------------------------------------------------------------- high ground: towers and houses
 
+	bool m_HighPostActive;
+	vector m_HighPostGoal;
+	vector m_HighPostFailed;
+	float m_HighPostRetry;
+	bool m_PostProvenClimb;
+	static ref map<int, ref array<ref BotsClimbEntry>> s_PostEntries = new map<int, ref array<ref BotsClimbEntry>>();
+	vector m_HighPostEntrance;
+	ref array<vector> m_FailedHighPostEntrances = new array<vector>();
+	int m_FailedEntranceUntil;
+
+	// A post is independent of the current target and survives entering or leaving combat.
+	void StartHighPost()
+	{
+		if (m_Role != BotsRoleId.SNIPER && m_Role != BotsRoleId.RIFLEMAN)
+			return;
+		m_HighPostRetry = 0;
+		m_WaitIn = 0;
+		if (!DeepWater(m_Bot.GetPosition()))
+			MaintainHighPost(0, m_Bot.GetPosition());
+	}
+
+	protected bool MaintainHighPost(float dt, vector pos)
+	{
+		m_HighPostRetry -= dt;
+		if (m_PostRecoveryFor > 0)
+		{
+			m_PostRecoveryFor -= dt;
+			if (m_PostRecoveryFor > 0 && m_Path.Count() > 0 && BotsUtil.Dist2D(pos, m_PostRecoveryGoal) > 0.5)
+				return true;
+			m_PostRecoveryFor = 0;
+			m_HighPostActive = false;
+			m_HighPostRetry = 0;
+			m_Path.Clear();
+			m_PostMotionFor = 0;
+		}
+		if (m_HighPostActive)
+		{
+			if (m_PostProvenClimb)
+			{
+				if (m_ClimbPlan)
+					return true;
+				m_PostProvenClimb = false;
+				if (Math.AbsFloat(pos[1] - m_HighPostGoal[1]) > 0.8)
+				{
+					RememberFailedPostEntrance();
+					m_HighPostActive = false;
+					m_HighPostRetry = 0;
+				}
+			}
+			if (m_HighPostActive && m_Perched)
+			{
+				if (Math.AbsFloat(pos[1] - m_HighPostGoal[1]) < 1.1 && BotsUtil.Dist2D(pos, m_HighPostGoal) < 3)
+				{
+					if (m_HighPostRetry <= 0)
+					{
+						m_HighPostRetry = 5;
+						if (FindMappedHighPost(pos, false, true) || (PostTaken(m_HighPostGoal) && FindMappedHighPost(pos, true)))
+							m_Perched = false;
+					}
+					return true;
+				}
+				m_Perched = false; // slipped off the platform
+			}
+			if (!m_HighPostActive)
+			{
+				m_Path.Clear();
+				m_NavUp = false;
+			}
+			else if (m_LadderIdx >= 0)
+			{
+				if (BotsUtil.Dist2D(pos, m_LadderBottom) < 1.2 && Math.AbsFloat(pos[1] - m_LadderBottom[1]) < 0.8)
+				{
+					m_NavUp = false;
+					return true;
+				}
+				if (m_NavUp && m_Path.Count() > 0)
+					return true;
+				if (m_NavUpCool <= 0 && BuildHighPostRoute(m_LadderBottom))
+					return true;
+				m_LadderFailed = m_Ladder;
+				ClearLadder();
+			}
+			else if (vector.Distance(pos, m_HighPostGoal) < 1.2 && Math.AbsFloat(pos[1] - m_HighPostGoal[1]) < 0.65)
+			{
+				m_NavUp = false;
+				m_Perched = true;
+				m_Path.Clear();
+				Print("[Bots] camp " + m_CampId + ": role " + m_Role + " reached high post " + m_HighPostGoal);
+				return true;
+			}
+			else if (m_NavUp && m_Path.Count() > 0)
+				return true;
+			else if (m_NavUpCool <= 0 && FindMappedHighPost(pos))
+				return true;
+
+			m_HighPostFailed = m_HighPostGoal;
+			m_HighPostActive = false;
+			m_NavUp = false;
+			m_Path.Clear();
+			m_HighPostRetry = 1.5;
+		}
+		if (m_HighPostRetry > 0)
+			return false;
+		m_HighPostRetry = 1.5;
+		m_Perched = false;
+		m_PostScanReady = false;
+		m_PostMotionFor = 0;
+		m_PostProvenClimb = false;
+		if (ChooseProvenPostEntry(pos))
+		{
+			m_HighPostActive = true;
+		}
+		else if (m_Role != BotsRoleId.SNIPER && FindMappedHighPost(pos))
+		{
+			ClearLadder();
+			m_HighPostActive = true;
+		}
+		else if (FindTower(true))
+		{
+			m_TowerClimb = true;
+			m_HighPostGoal = m_LadderTop;
+			if (m_NavUpCool <= 0 && BuildHighPostRoute(m_LadderBottom))
+				m_HighPostActive = true;
+			else
+			{
+				m_LadderFailed = m_Ladder;
+				ClearLadder();
+			}
+		}
+		if (!m_HighPostActive && FindMappedHighPost(pos))
+		{
+			ClearLadder();
+			m_HighPostActive = true;
+		}
+		if (m_HighPostActive)
+		{
+			if (!m_PostProvenClimb)
+				m_ClimbPlan = false;
+			m_Tactic = BotTactic.NONE;
+			m_FollowingLeader = false;
+			m_Searching = false;
+			m_Life = LIFE_PATROL;
+			StandUp();
+			Print("[Bots] camp " + m_CampId + ": role " + m_Role + " moving to high post " + m_HighPostGoal);
+		}
+		return m_HighPostActive;
+	}
+
+	bool m_PostScanReady;
+	float m_PostScanBase;
+	float m_PostScanYaw;
+	float m_PostScanIn;
+	int m_PostScanSector;
+	float m_PostMotionFor;
+	float m_PostMotionCheck;
+	vector m_PostMotionPos;
+	bool m_PostMotionReady;
+	float m_PostRecoveryFor;
+	vector m_PostRecoveryGoal;
+
+	protected float ScanHighPost(float dt)
+	{
+		if (!m_PostScanReady)
+		{
+			m_PostScanReady = true;
+			m_PostScanBase = m_Bot.GetOrientation()[0];
+			m_PostScanYaw = m_PostScanBase;
+			m_PostScanSector = 0;
+			m_PostScanIn = Math.RandomFloat(2.5, 4.5);
+		}
+		if (Math.AbsFloat(BotsUtil.AngleDiff(m_PostScanYaw, m_Bot.GetOrientation()[0])) < 7)
+			m_PostScanIn -= dt;
+		if (m_PostScanIn <= 0)
+		{
+			array<float> sectors = {0, 55, 110, 55, 0, -55, -110, -55};
+			m_PostScanSector++;
+			if (m_PostScanSector >= sectors.Count())
+			{
+				m_PostScanSector = 0;
+				m_PostScanBase += 90;
+			}
+			m_PostScanYaw = m_PostScanBase + sectors[m_PostScanSector];
+			m_PostScanIn = Math.RandomFloat(2.5, 4.5);
+		}
+		return m_PostScanYaw;
+	}
+
+	protected bool CheckHighPostMotion(float dt, vector pos, bool walking, float speed, float yaw)
+	{
+		bool standingAtLift = m_ClimbPlan && BotsUtil.Dist2D(pos, m_ClimbFoot) < 0.5;
+		if (m_PostRecoveryFor > 0 || !walking || m_AtStep || standingAtLift || (m_LadderIdx >= 0 && !m_NavUp))
+		{
+			m_PostMotionReady = false;
+			m_PostMotionFor = 0;
+			return false;
+		}
+		if (!m_PostMotionReady)
+		{
+			m_PostMotionReady = true;
+			m_PostMotionPos = pos;
+			m_PostMotionCheck = 0;
+		}
+		m_PostMotionCheck += dt;
+		if (m_PostMotionCheck < 0.5)
+			return false;
+		if (BotsUtil.Dist2D(pos, m_PostMotionPos) < 0.12 && Math.AbsFloat(pos[1] - m_PostMotionPos[1]) < 0.15)
+			m_PostMotionFor += m_PostMotionCheck;
+		else
+			m_PostMotionFor = 0;
+		m_PostMotionPos = pos;
+		m_PostMotionCheck = 0;
+		float limit = 2.5;
+		if (speed == 0)
+			limit = 4;
+		if (m_PostMotionFor < limit)
+			return false;
+		m_PostMotionFor = 0;
+		m_PostMotionReady = false;
+		StartPostRecovery(pos, yaw);
+		return true;
+	}
+
+	protected void StartPostRecovery(vector pos, float yaw)
+	{
+		RememberFailedPostEntrance();
+		m_HighPostFailed = m_HighPostGoal;
+		m_NavUp = false;
+		m_ClimbPlan = false;
+		m_PostProvenClimb = false;
+		ClearLadder();
+		m_Path.Clear();
+		m_PathIdx = 0;
+		m_AvoidFor = 0;
+		m_DetourFor = 0;
+		m_NeedReplan = false;
+		m_LowIn = 0;
+		m_LowCandidate = 0;
+		m_LowConfirm = 0;
+		bool elevated = pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.5;
+		array<float> directions = {180, 90, -90, 135, -135, 45, -45, 0};
+		vector bestPoint;
+		float bestScore = -10000;
+		bool found = false;
+		foreach (float angle : directions)
+		{
+			float distance = 2.0;
+			if (!elevated)
+				distance = 3.5;
+			vector point = pos + Vector(yaw + angle, 0, 0).AnglesToVector() * distance;
+			if (elevated)
+			{
+				float floorY;
+				if (!FloorAtWide(point[0], point[2], pos[1] + 0.45, pos[1] - 0.45, floorY))
+					continue;
+				point[1] = floorY;
+				if (!DeckWalkClear(pos, point))
+					continue;
+			}
+			else
+			{
+				point[1] = GetGame().SurfaceY(point[0], point[2]);
+				vector hitPoint;
+				if (Math.AbsFloat(point[1] - pos[1]) > 0.8 || SolidHit(pos + Vector(0, 0.45, 0), point + Vector(0, 0.45, 0), null, hitPoint))
+					continue;
+			}
+			if (!WaterSafeSegment(pos, point))
+				continue;
+			float score = Math.AbsFloat(angle) * 0.02;
+			if (!elevated && OpenPostEntrance(point))
+				score += 5;
+			if (vector.Distance(point, m_PostRecoveryGoal) < 1.0)
+				score -= 4;
+			if (score <= bestScore)
+				continue;
+			bestScore = score;
+			bestPoint = point;
+			found = true;
+		}
+		if (found)
+		{
+			m_PostRecoveryGoal = bestPoint;
+			m_PostRecoveryFor = 5;
+			m_Path.Insert(bestPoint);
+			m_PathGoal = bestPoint;
+			m_ReplanIn = 5;
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": stepping away from blocked post approach " + pos + " to " + bestPoint);
+			return;
+		}
+		m_HighPostActive = false;
+		m_HighPostRetry = 0;
+		Print("[Bots] camp " + m_CampId + " role " + m_Role + ": blocked post approach, choosing another route");
+	}
+
+	protected bool BuildHighPostRoute(vector goal)
+	{
+		vector current = m_Bot.GetPosition();
+		if (vector.Distance(current, goal) < 1.0 && Math.AbsFloat(current[1] - goal[1]) < 0.6)
+		{
+			m_NavUp = false;
+			m_Path.Clear();
+			return true;
+		}
+		BotsServer srv = BotsServer.Get();
+		BotsNavGrid nav = null;
+		if (srv)
+			nav = srv.Nav(m_CampId);
+		bool found = false;
+		if (nav && nav.Ready)
+			found = MapWay(nav, goal);
+		if (!found && goal[1] - GetGame().SurfaceY(goal[0], goal[2]) < 1.0 && current[1] - GetGame().SurfaceY(current[0], current[2]) < 1.0)
+		{
+			PlanPath(goal);
+			found = m_Path.Count() > 0 && vector.Distance(m_Path[m_Path.Count() - 1], goal) < 1.5;
+		}
+		if (!found || m_Path.Count() == 0 || !WaterSafePath(m_Path))
+			return false;
+		m_NavUp = true;
+		m_NavUpBest = PathLength(current, m_Path, m_PathIdx);
+		m_NavUpStall = 0;
+		m_AvoidFor = 0;
+		return true;
+	}
+
+	protected bool PostTaken(vector goal)
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return false;
+		array<PlayerBase> squad = srv.AliveBots();
+		for (int member = 0; member < squad.Count(); member++)
+		{
+			PlayerBase mate = squad.Get(member);
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain brain = mate.Bots_GetBrain();
+			if (brain && brain.m_CampId == m_CampId && brain.m_HighPostActive && vector.Distance(goal, brain.m_HighPostGoal) < 1.6)
+				return true;
+		}
+		return false;
+	}
+
+	protected bool PostLadderBusy()
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return false;
+		array<PlayerBase> squad = srv.AliveBots();
+		for (int member = 0; member < squad.Count(); member++)
+		{
+			PlayerBase mate = squad.Get(member);
+			if (!mate || mate == m_Bot || !mate.IsAlive() || !mate.GetCommand_Ladder())
+				continue;
+			BotBrain brain = mate.Bots_GetBrain();
+			if (brain && brain.m_Ladder == m_Ladder && brain.m_LadderIdx == m_LadderIdx)
+				return true;
+		}
+		return false;
+	}
+
+	protected array<ref BotsClimbEntry> ProvenPostEntries()
+	{
+		array<ref BotsClimbEntry> entries;
+		if (s_PostEntries.Find(m_CampId, entries) && entries)
+			return entries;
+		entries = new array<ref BotsClimbEntry>();
+		s_PostEntries.Set(m_CampId, entries);
+		string path = "$profile:Bots/climbs/camp_" + m_CampId + ".txt";
+		if (!FileExist(path))
+			return entries;
+		FileHandle file = OpenFile(path, FileMode.READ);
+		if (!file)
+			return entries;
+		string line;
+		array<string> parts = new array<string>();
+		while (FGets(file, line) > 0 && entries.Count() < 32)
+		{
+			parts.Clear();
+			line.Split(" ", parts);
+			if (parts.Count() < 6)
+				continue;
+			BotsClimbEntry entry = new BotsClimbEntry();
+			entry.Foot = Vector(parts[0].ToFloat(), parts[1].ToFloat(), parts[2].ToFloat());
+			entry.Landing = Vector(parts[3].ToFloat(), parts[4].ToFloat(), parts[5].ToFloat());
+			entry.Yaw = (entry.Landing - entry.Foot).VectorToAngles()[0];
+			if (parts.Count() >= 7)
+				entry.Yaw = parts[6].ToFloat();
+			entries.Insert(entry);
+		}
+		CloseFile(file);
+		return entries;
+	}
+
+	protected void SaveProvenPostEntry(BotsClimbEntry entry)
+	{
+		array<ref BotsClimbEntry> entries = ProvenPostEntries();
+		for (int i = 0; i < entries.Count(); i++)
+		{
+			BotsClimbEntry other = entries[i];
+			if (other && vector.Distance(other.Foot, entry.Foot) < 0.4 && vector.Distance(other.Landing, entry.Landing) < 0.5)
+			{
+				entries.Remove(i);
+				break;
+			}
+		}
+		entries.Insert(entry);
+		if (entries.Count() > 32)
+			entries.Remove(0);
+		if (!FileExist("$profile:Bots/climbs"))
+			MakeDirectory("$profile:Bots/climbs");
+		FileHandle file = OpenFile("$profile:Bots/climbs/camp_" + m_CampId + ".txt", FileMode.WRITE);
+		if (!file)
+			return;
+		foreach (BotsClimbEntry saved : entries)
+		{
+			if (!saved)
+				continue;
+			FPrintln(file, "" + saved.Foot[0] + " " + saved.Foot[1] + " " + saved.Foot[2] + " " + saved.Landing[0] + " " + saved.Landing[1] + " " + saved.Landing[2] + " " + saved.Yaw);
+		}
+		CloseFile(file);
+	}
+
+	protected bool ProvenEntranceBusy(vector foot)
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv || !srv.AliveBots())
+			return false;
+		array<PlayerBase> squad = srv.AliveBots();
+		foreach (PlayerBase mate : squad)
+		{
+			if (!mate || mate == m_Bot || !mate.IsAlive())
+				continue;
+			BotBrain brain = mate.Bots_GetBrain();
+			if (brain && brain.m_CampId == m_CampId && brain.m_PostProvenClimb && brain.m_ClimbPlan && vector.Distance(foot, brain.m_ClimbFoot) < 2)
+				return true;
+		}
+		return false;
+	}
+
+	protected bool ChooseProvenPostEntry(vector pos)
+	{
+		if (pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 1.2)
+			return false;
+		array<ref BotsClimbEntry> entries = ProvenPostEntries();
+		float best = 100000;
+		BotsClimbEntry chosen;
+		array<vector> chosenPath = new array<vector>();
+		foreach (BotsClimbEntry entry : entries)
+		{
+			if (!entry || FailedPostEntrance(entry.Foot) || ProvenEntranceBusy(entry.Foot))
+				continue;
+			if (BotsUtil.Dist2D(m_Home, entry.Foot) > m_Radius + 15 || BotsUtil.Dist2D(pos, entry.Foot) > 60 || Math.AbsFloat(pos[1] - entry.Foot[1]) > 1.2)
+				continue;
+			float gain = entry.Landing[1] - entry.Foot[1];
+			if (gain < 0.9 || gain > 2.75 || DeepWater(entry.Foot) || DeepWater(entry.Landing))
+				continue;
+			float floorY;
+			if (!FloorAtWide(entry.Landing[0], entry.Landing[2], entry.Landing[1] + 0.4, entry.Landing[1] - 0.4, floorY))
+				continue;
+			array<vector> approach = new array<vector>();
+			if (!HighPostEntryPath(pos, entry.Foot, approach))
+				continue;
+			float score = PathLength(pos, approach, 0) + gain * 2;
+			if (PostTaken(entry.Landing))
+				score += 5;
+			if (score >= best)
+				continue;
+			best = score;
+			chosen = entry;
+			chosenPath.Clear();
+			foreach (vector point : approach)
+				chosenPath.Insert(point);
+		}
+		if (!chosen)
+			return false;
+		ClearLadder();
+		m_NavUp = false;
+		StartClimbPlan(chosen.Landing, chosen.Foot, false);
+		m_LearnedClimb = true;
+		m_LearnedClimbYaw = chosen.Yaw;
+		m_HighPostGoal = chosen.Landing;
+		m_HighPostEntrance = chosen.Foot;
+		m_PostProvenClimb = true;
+		foreach (vector step : chosenPath)
+			m_Path.Insert(step);
+		m_PathIdx = 0;
+		m_PathGoal = chosen.Foot;
+		Print("[Bots] camp " + m_CampId + " role " + m_Role + ": using a confirmed climb entrance " + chosen.Foot);
+		return true;
+	}
+
+	// A mapped takeoff beneath another floor cannot turn into a climb from below.
+	protected bool OpenPostEntrance(vector at)
+	{
+		vector from = at + Vector(0, 0.3, 0);
+		vector to = at + Vector(0, 3.0, 0);
+		vector contact;
+		vector normal;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, to, contact, normal, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
+			return true;
+		for (int hit = 0; hit < hits.Count(); hit++)
+		{
+			Object roof = hits.Get(hit);
+			if (!roof || roof.IsMan() || DayZCreature.Cast(roof) || roof.IsTree() || roof.IsBush() || roof.IsInherited(ItemBase) || roof.IsTransport())
+				continue;
+			return false;
+		}
+		return true;
+	}
+
+	protected bool FailedPostEntrance(vector entry)
+	{
+		if (GetGame().GetTime() >= m_FailedEntranceUntil)
+		{
+			m_FailedHighPostEntrances.Clear();
+			return false;
+		}
+		foreach (vector failed : m_FailedHighPostEntrances)
+		{
+			if (vector.Distance(entry, failed) < 1.5)
+				return true;
+		}
+		return false;
+	}
+
+	protected void RememberFailedPostEntrance()
+	{
+		if (m_HighPostEntrance == vector.Zero || FailedPostEntrance(m_HighPostEntrance))
+			return;
+		if (m_FailedHighPostEntrances.Count() >= 8)
+			m_FailedHighPostEntrances.Remove(0);
+		m_FailedHighPostEntrances.Insert(m_HighPostEntrance);
+		m_FailedEntranceUntil = GetGame().GetTime() + 60000;
+	}
+
+	protected bool HighPostEntryPath(vector from, vector entry, array<vector> approach)
+	{
+		approach.Clear();
+		if (DeepWater(entry))
+			return false;
+		if (vector.Distance(from, entry) < 1.0 && WaterSafeSegment(from, entry) && WalkClear(from, entry))
+		{
+			approach.Insert(entry);
+			return true;
+		}
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		if (world)
+		{
+			vector onFrom;
+			vector onEntry;
+			if (world.SampleNavmeshPosition(from, 2, s_Filter, onFrom) && world.SampleNavmeshPosition(entry, 1.5, s_Filter, onEntry))
+			{
+				array<vector> found = new array<vector>();
+				if (WaterSafeSegment(from, onFrom) && world.FindPath(onFrom, onEntry, s_Filter, found) && found.Count() > 0 && WaterSafePath(found))
+				{
+					vector last = found[found.Count() - 1];
+					if (vector.Distance(last, entry) < 1.6 && WaterSafeSegment(last, entry) && WalkClear(last, entry))
+					{
+						foreach (vector p : found)
+							approach.Insert(p);
+						if (vector.Distance(last, entry) > 0.15)
+							approach.Insert(entry);
+						return true;
+					}
+				}
+			}
+		}
+		if (BotsUtil.Dist2D(from, entry) <= 12 && Math.AbsFloat(from[1] - entry[1]) < 0.8 && WaterSafeSegment(from, entry) && WalkClear(from, entry))
+		{
+			approach.Insert(entry);
+			return true;
+		}
+		return false;
+	}
+
+	protected void HighPostReachability(BotsNavGrid nav, vector pos, array<int> parents, array<int> steps, array<ref array<vector>> approaches)
+	{
+		int total = nav.m_Y.Count();
+		parents.Resize(total);
+		steps.Resize(total);
+		approaches.Resize(total);
+		array<bool> allowed = new array<bool>();
+		allowed.Resize(total);
+		for (int node = 0; node < total; node++)
+		{
+			parents[node] = -2;
+			steps[node] = -1;
+			vector nodePos = nav.NodePos(node);
+			allowed[node] = !DeepWater(nodePos);
+			if (GetGame().GetTime() < m_BlockedAscentUntil && vector.Distance(nodePos, m_BlockedAscent) < 0.8)
+				allowed[node] = false;
+		}
+		array<int> queue = new array<int>();
+		int currentNode = nav.NodeAt(pos);
+		if (nav.IsFloor(currentNode) && pos[1] - GetGame().SurfaceY(pos[0], pos[2]) > 0.6)
+		{
+			for (int floorCandidateIdx = 0; floorCandidateIdx < total; floorCandidateIdx++)
+			{
+				if (!nav.IsFloor(floorCandidateIdx) || !allowed[floorCandidateIdx])
+					continue;
+				vector startFloor = nav.NodePos(floorCandidateIdx);
+				if (vector.Distance(pos, startFloor) > 2.0 || Math.AbsFloat(startFloor[1] - pos[1]) > 0.65)
+					continue;
+				if (vector.Distance(pos, startFloor) >= 0.55 && !DeckWalkClear(pos, startFloor))
+					continue;
+				parents[floorCandidateIdx] = -1;
+				steps[floorCandidateIdx] = Math.Round(vector.Distance(pos, startFloor));
+				queue.Insert(floorCandidateIdx);
+			}
+		}
+		else
+		{
+			array<float> distances = new array<float>();
+			distances.Resize(total);
+			for (int entry = 0; entry < total; entry++)
+			{
+				distances[entry] = 100000;
+				if (nav.m_Ground[entry] && allowed[entry] && nav.m_Adj[entry].Count() > 0 && !FailedPostEntrance(nav.NodePos(entry)))
+					{
+					float rise = 3.0;
+					foreach (int entryLink : nav.m_Adj[entry])
+					{
+						int floorNode = entryLink;
+						if (entryLink < 0)
+							floorNode = -entryLink - 1;
+						if (!nav.IsFloor(floorNode))
+							continue;
+						float entryRise = Math.AbsFloat(nav.NodePos(floorNode)[1] - nav.NodePos(entry)[1]);
+						if (entryRise < rise)
+							rise = entryRise;
+					}
+					distances[entry] = BotsUtil.Dist2D(pos, nav.NodePos(entry)) + rise * 8;
+				}
+			}
+			for (int attempt = 0; attempt < 48 && queue.Count() < 8; attempt++)
+			{
+				int entrance = -1;
+				float closest = 100000;
+				for (int index = 0; index < total; index++)
+				{
+					if (distances[index] < closest)
+					{
+						closest = distances[index];
+						entrance = index;
+					}
+				}
+				if (entrance < 0 || closest > 60)
+					break;
+				distances[entrance] = 100000;
+				vector entryPoint = nav.NodePos(entrance);
+				bool nearExisting = false;
+				foreach (int root : queue)
+				{
+					if (vector.Distance(entryPoint, nav.NodePos(root)) < 2)
+						nearExisting = true;
+				}
+				if (nearExisting)
+					continue;
+				array<vector> approach = new array<vector>();
+				if (ProvenEntranceBusy(entryPoint) || !OpenPostEntrance(entryPoint) || !HighPostEntryPath(pos, entryPoint, approach))
+					continue;
+				approaches[entrance] = approach;
+				parents[entrance] = -1;
+				steps[entrance] = Math.Round(PathLength(pos, approach, 0));
+				queue.Insert(entrance);
+			}
+		}
+		array<ref array<int>> buckets = new array<ref array<int>>();
+		foreach (int seed : queue)
+			HighPostBucket(buckets, steps[seed], seed);
+		for (int cost = 0; cost < buckets.Count(); cost++)
+		{
+			array<int> bucket = buckets[cost];
+			if (!bucket)
+				continue;
+			for (int cursor = 0; cursor < bucket.Count(); cursor++)
+			{
+				int here = bucket[cursor];
+				if (steps[here] != cost)
+					continue;
+				foreach (int link : nav.m_Adj[here])
+				{
+					int neighbour = link;
+					int linkCost = 1;
+					if (link < 0)
+					{
+						neighbour = -link - 1;
+						linkCost = 4;
+					}
+					if (neighbour < 0 || neighbour >= total || !allowed[neighbour])
+						continue;
+					if (link < 0)
+						linkCost += Math.Round(Math.AbsFloat(nav.NodePos(neighbour)[1] - nav.NodePos(here)[1]) * 2);
+					int nextCost = cost + linkCost;
+					if (steps[neighbour] >= 0 && steps[neighbour] <= nextCost)
+						continue;
+					if (!WaterSafeSegment(nav.NodePos(here), nav.NodePos(neighbour)))
+						continue;
+					parents[neighbour] = here;
+					steps[neighbour] = nextCost;
+					HighPostBucket(buckets, nextCost, neighbour);
+				}
+			}
+		}
+	}
+
+	protected void HighPostBucket(array<ref array<int>> buckets, int cost, int node)
+	{
+		while (buckets.Count() <= cost)
+			buckets.Insert(null);
+		if (!buckets[cost])
+			buckets[cost] = new array<int>();
+		buckets[cost].Insert(node);
+	}
+
+	protected bool UseHighPostRoute(BotsNavGrid nav, vector current, int goalNode, array<int> parents, array<ref array<vector>> approaches)
+	{
+		if (goalNode < 0 || goalNode >= parents.Count() || parents[goalNode] == -2)
+			return false;
+		array<int> chain = new array<int>();
+		int at = goalNode;
+		while (at >= 0)
+		{
+			chain.Insert(at);
+			at = parents[at];
+		}
+		int root = chain[chain.Count() - 1];
+		m_HighPostEntrance = nav.NodePos(root);
+		m_Path.Clear();
+		if (approaches[root])
+		{
+			foreach (vector groundPoint : approaches[root])
+				m_Path.Insert(groundPoint);
+		}
+		for (int i = chain.Count() - 1; i >= 0; i--)
+		{
+			vector point = nav.NodePos(chain[i]);
+			if (m_Path.Count() == 0 || vector.Distance(m_Path[m_Path.Count() - 1], point) > 0.15)
+				m_Path.Insert(point);
+		}
+		if (m_Path.Count() == 0)
+			return false;
+		m_PathGoal = nav.NodePos(goalNode);
+		m_PathIdx = 0;
+		m_NavUp = true;
+		m_NavUpBest = PathLength(current, m_Path, m_PathIdx);
+		m_NavUpStall = 0;
+		m_AvoidFor = 0;
+		m_ReplanIn = 3;
+		Print("[Bots] camp " + m_CampId + " role " + m_Role + ": high post route from entrance " + nav.NodePos(root) + ", " + m_Path.Count() + " points");
+		return true;
+	}
+
+	protected bool FindMappedHighPost(vector pos, bool localOnly = false, bool higherOnly = false)
+	{
+		BotsServer srv = BotsServer.Get();
+		if (!srv)
+			return false;
+		BotsNavGrid nav = srv.Nav(m_CampId);
+		if (!nav || !nav.Ready)
+		{
+			if (GetGame().GetTime() >= m_NextHighPostLog)
+			{
+				m_NextHighPostLog = GetGame().GetTime() + 15000;
+				Print("[Bots] camp " + m_CampId + " role " + m_Role + ": waiting for the high post navigation map");
+			}
+			return false;
+		}
+		array<int> parents = new array<int>();
+		array<int> steps = new array<int>();
+		array<ref array<vector>> approaches = new array<ref array<vector>>();
+		HighPostReachability(nav, pos, parents, steps, approaches);
+		array<float> scores = new array<float>();
+		scores.Resize(nav.m_Y.Count());
+		int candidates = 0;
+		for (int node = 0; node < nav.m_Y.Count(); node++)
+		{
+			scores[node] = -100000;
+			if (!nav.IsFloor(node) || parents[node] == -2)
+				continue;
+			vector candidate = nav.NodePos(node);
+			float distance = BotsUtil.Dist2D(pos, candidate);
+			if (distance > 60 || vector.Distance(candidate, m_HighPostFailed) < 2 || (localOnly && (distance > 6 || Math.AbsFloat(candidate[1] - pos[1]) > 0.8)))
+				continue;
+			float height = candidate[1] - GetGame().SurfaceY(candidate[0], candidate[2]);
+			if (height < 1.2 || DeepWater(candidate) || candidate[1] > pos[1] + 4.0)
+				continue;
+			if (higherOnly && candidate[1] < pos[1] + 1.0)
+				continue;
+			float campDistance = BotsUtil.Dist2D(m_Home, candidate);
+			if (campDistance > m_Radius + 15 || (m_Role != BotsRoleId.SNIPER && campDistance > 35))
+				continue;
+			scores[node] = height * 3 - distance * 0.35 - campDistance * 0.65 - steps[node] * 0.65;
+			candidates++;
+		}
+		int unsupported = 0;
+		int unrouted = 0;
+		for (int attempt = 0; attempt < 40; attempt++)
+		{
+			int bestNode = -1;
+			float bestScore = -100000;
+			for (int index = 0; index < scores.Count(); index++)
+			{
+				if (scores[index] > bestScore)
+				{
+					bestScore = scores[index];
+					bestNode = index;
+				}
+			}
+			if (bestNode < 0)
+				break;
+			scores[bestNode] = -100000;
+			vector goal = nav.NodePos(bestNode);
+			if (PostTaken(goal))
+				continue;
+			float support;
+			if (!FloorAt(goal[0], goal[2], goal[1] + 0.35, goal[1] - 0.35, support))
+			{
+				unsupported++;
+				continue;
+			}
+			int supportedSides = 0;
+			if (FloorAt(goal[0] + 0.35, goal[2], goal[1] + 0.35, goal[1] - 0.35, support))
+				supportedSides++;
+			if (FloorAt(goal[0] - 0.35, goal[2], goal[1] + 0.35, goal[1] - 0.35, support))
+				supportedSides++;
+			if (FloorAt(goal[0], goal[2] + 0.35, goal[1] + 0.35, goal[1] - 0.35, support))
+				supportedSides++;
+			if (FloorAt(goal[0], goal[2] - 0.35, goal[1] + 0.35, goal[1] - 0.35, support))
+				supportedSides++;
+			if (supportedSides < 2)
+			{
+				unsupported++;
+				continue;
+			}
+			if (!UseHighPostRoute(nav, pos, bestNode, parents, approaches))
+			{
+				unrouted++;
+				continue;
+			}
+			m_HighPostGoal = goal;
+			return true;
+		}
+		if (!localOnly && GetGame().GetTime() >= m_NextHighPostLog)
+		{
+			m_NextHighPostLog = GetGame().GetTime() + 15000;
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": high post search, candidates " + candidates + ", unsupported " + unsupported + ", no route " + unrouted);
+		}
+		return false;
+	}
+
+	int m_NextHighPostLog;
 	bool m_TowerClimb;                        // on the way up a tower's ladder (a position, not a way to him)
 	bool m_HighGround;                        // gone for a tower / a house (the sniper and two riflemen at most)
 	bool m_HouseHold;                         // holding a doorway / room of a house
@@ -3087,10 +4237,12 @@ class BotBrain : Managed
 	}
 
 	// a ladder at least 3 m high within 60 m, its top with a view of the enemy, nobody at its foot
-	protected bool FindTower()
+	protected bool FindTower(bool highPost = false)
 	{
 		vector me = m_Bot.GetPosition();
-		vector eye = FoeEye();
+		vector eye = vector.Zero;
+		if (m_Target)
+			eye = FoeEye();
 		array<Object> objs = new array<Object>();
 		GetGame().GetObjectsAtPosition(me, 60, objs, null);
 		float best = 1000000;
@@ -3106,14 +4258,26 @@ class BotBrain : Managed
 				vector top = LadderPoint(b, b.GetLadderPosTop(i));
 				vector bottom = LadderPoint(b, b.GetLadderPosBottom(i));
 				float tall = top[1] - bottom[1];
-				if (tall < 3 || bottom[1] > me[1] + 2)
+				if (tall < 3 || (!highPost && bottom[1] > me[1] + 2))
 					continue;
 				vector topEye = top + Vector(0, 1.5, 0);
-				if (Blocks(topEye, eye))
+				if (!highPost && m_Target && Blocks(topEye, eye))
 					continue;                    // no view of him from up there
-				if (MateNear(bottom, 3))
+				if (!highPost && MateNear(bottom, 3))
 					continue;
 				float d = vector.Distance(me, bottom);
+				if (highPost)
+				{
+					float campDistance = BotsUtil.Dist2D(m_Home, bottom);
+					if (campDistance > m_Radius + 15 || (m_Role != BotsRoleId.SNIPER && campDistance > 35))
+						continue;
+					d += campDistance * 0.75;
+					d -= Math.Min(20, top[1] - GetGame().SurfaceY(top[0], top[2])) * 2;
+					string towerType = b.GetType();
+					towerType.ToLower();
+					if (towerType.Contains("tower") || towerType.Contains("deerstand"))
+						d -= 35;
+				}
 				if (d >= best)
 					continue;
 				best = d;
@@ -3530,6 +4694,9 @@ class BotBrain : Managed
 		m_ClimbWait = 2;
 		if (m_AtStep || m_ClimbPlan)
 			m_ClimbWait = 0.5;
+		HumanCommandMove climbMove = m_Bot.GetCommand_Move();
+		if (climbMove && climbMove.IsChangingStance())
+			return false;
 		m_ClimbTests++;
 		if (m_Bot.GetCurrentCommandID() != DayZPlayerConstants.COMMANDID_MOVE || m_Bot.IsSwimming())
 		{
@@ -3576,14 +4743,13 @@ class BotBrain : Managed
 	string m_ClimbLast = "-";
 	bool m_AtStep;
 	bool m_UpBit;
-	bool m_StepAhead;
 	float m_StepFor;
 
 	// what the last climb test said (in the diag line; printed while the enemy is up high)
 	protected void ClimbNote(string text)
 	{
 		m_ClimbLast = text;
-		if (m_Above)
+		if (m_Above || m_HighPostActive)
 			Print("[Bots] camp " + m_CampId + " role " + m_Role + " climb test " + m_ClimbTests + " at " + m_Bot.GetPosition() + ": " + text);
 	}
 
@@ -3653,8 +4819,9 @@ class BotBrain : Managed
 	// ---------------------------------------------------------------- low ways, ladders, an enemy up high
 
 	float m_LowIn;
-	float m_LowFor;
 	int m_LowStance;                          // 1 = ducked, 2 = crawling
+	int m_LowCandidate;
+	int m_LowConfirm;
 
 	// the way ahead: 0 = free (or a wall), 1 = only ducked (blocked at the head, free at the waist),
 	// 2 = only crawling (blocked at the waist too, free just above the ground). A wall blocks every height
@@ -3663,14 +4830,60 @@ class BotBrain : Managed
 		vector dir = Vector(yaw, 0, 0).AnglesToVector();
 		dir[1] = 0;
 		dir.Normalize();
-		vector base = m_Bot.GetPosition() + dir * 0.3;
-		if (!SolidRay(base + Vector(0, 1.5, 0), dir, 1.6))
-			return 0;                             // free at the head: walks upright
-		if (SolidRay(base + Vector(0, 0.3, 0), dir, 1.6))
-			return 0;                             // blocked at the ground: a wall / fence (climb or go round)
-		if (!SolidRay(base + Vector(0, 0.95, 0), dir, 1.6))
-			return 1;
-		return 2;
+		vector last = m_Bot.GetPosition();
+		int low = LowCeilingAt(last);
+		for (int sample = 0; sample < 4; sample++)
+		{
+			vector at = last + dir * 0.4;
+			float floorY;
+			if (!FloorAt(at[0], at[2], last[1] + 0.48, last[1] - 0.45, floorY))
+				break;
+			at[1] = floorY;
+			vector delta = at - last;
+			float segmentLength = delta.Length();
+			if (segmentLength < 0.01 || SolidRay(last + Vector(0, 0.28, 0), delta.Normalized(), segmentLength))
+				break;
+			int sampleLow = LowCeilingAt(at);
+			if (sampleLow > low)
+				low = sampleLow;
+			last = at;
+		}
+		return low;
+	}
+
+	// Only a solid overhead surface reduces standing clearance. Ground slopes,
+	// vegetation, the side of a wall, and other characters do not require crawling.
+	protected int LowCeilingAt(vector at)
+	{
+		vector from = at + Vector(0, 0.25, 0);
+		vector to = at + Vector(0, 1.75, 0);
+		vector contact;
+		vector normal;
+		int component;
+		set<Object> hits = new set<Object>();
+		if (!DayZPhysics.RaycastRV(from, to, contact, normal, component, hits, null, m_Bot, false, false, ObjIntersectGeom, 0.0))
+			return 0;
+		if (Math.AbsFloat(normal[1]) < 0.25)
+			return 0;
+		bool solid = false;
+		for (int hit = 0; hit < hits.Count(); hit++)
+		{
+			Object obstacle = hits.Get(hit);
+			if (!obstacle || obstacle.IsTree() || obstacle.IsBush() || obstacle.IsMan() || DayZCreature.Cast(obstacle))
+				continue;
+			if (obstacle.IsInherited(ItemBase) || obstacle.IsTransport())
+				continue;
+			solid = true;
+			break;
+		}
+		if (!solid)
+			return 0;
+		float clearance = contact[1] - at[1];
+		if (clearance < 0.5)
+			return 0;
+		if (clearance < 1.05)
+			return 2;
+		return 1;
 	}
 
 	protected bool SolidRay(vector from, vector dir, float len)
@@ -3708,13 +4921,13 @@ class BotBrain : Managed
 	Building m_LadderFailed;                  // a ladder that did not work: not again for this fight
 
 	bool m_NavUp;                             // going up to him along a navmesh path (stairs, ramp)
-	vector m_NavUpGoal;
 	float m_NavUpBest;
 	float m_NavUpStall;
 	float m_NavUpCool;
 	static bool s_NavUpReported;
 
 	int m_NextNoAscentLog;
+	int m_AscentSurvey;
 
 	protected void ClearLadder()
 	{
@@ -3760,7 +4973,6 @@ class BotBrain : Managed
 		m_PathIdx = 1;
 		m_PathGoal = tp;
 		m_ReplanIn = 3;
-		m_NavUpGoal = top;
 		return true;
 	}
 
@@ -3801,7 +5013,6 @@ class BotBrain : Managed
 			for (int remaining = join; remaining < s_RampWay.Count(); remaining++)
 				m_Path.Insert(s_RampWay[remaining]);
 			m_PathGoal = tp;
-			m_NavUpGoal = s_RampWay[s_RampWay.Count() - 1];
 			m_ReplanIn = 3;
 			return true;
 		}
@@ -3816,7 +5027,6 @@ class BotBrain : Managed
 			m_Path.Insert(s_RampWay[i]);
 		m_PathGoal = tp;
 		m_ReplanIn = 3;
-		m_NavUpGoal = tp;
 		return true;
 	}
 
@@ -3844,7 +5054,7 @@ class BotBrain : Managed
 		vector avoid = vector.Zero;
 		if (GetGame().GetTime() < m_BlockedAscentUntil)
 			avoid = m_BlockedAscent;
-		if (!nav.Route(me, goal, way, avoid) || way.Count() == 0)
+		if (!nav.Route(me, goal, way, avoid) || way.Count() == 0 || !WaterSafePath(way))
 			return false;
 		bool onFloor = nav.IsFloor(nav.NodeAt(me));
 		if (onFloor)
@@ -3866,7 +5076,6 @@ class BotBrain : Managed
 			m_Path.InsertAt(way[0], 0);
 		m_PathGoal = goal;
 		m_ReplanIn = 3;
-		m_NavUpGoal = way[way.Count() - 1];
 		return true;
 	}
 
@@ -3960,15 +5169,22 @@ class BotBrain : Managed
 		return false;
 	}
 
-	// along the way up: a new path when he moved, given up when it does not get closer for 8 s
+	// Choose another ascent when the bot stops making progress along this one.
 	protected void NavUpStep(float dt, vector pos)
 	{
+		if (m_Path.Count() == 0)
+		{
+			m_NavUp = false;
+			m_UpSearchIn = 0;
+			return;
+		}
 		// progress along the way (not straight distance to him: the foot of a ramp can be farther off
 		// than where the bot stands, and walking there is progress)
 		float left = PathLength(pos, m_Path, m_PathIdx);
-		if (m_Path.Count() == 0)
-			left = vector.Distance(pos, m_NavUpGoal);
-		if (left < m_NavUpBest - 0.5)
+		float progress = 0.5;
+		if (m_LowStance > 0 || m_HighPostActive)
+			progress = 0.2;
+		if (left < m_NavUpBest - progress)
 		{
 			m_NavUpBest = left;
 			m_NavUpStall = 0;
@@ -3977,34 +5193,29 @@ class BotBrain : Managed
 		{
 			m_NavUpStall += dt;
 		}
-		bool moved = vector.Distance(m_PathGoal, m_LastSeenPos) > 3;
-		if (m_Path.Count() == 0 && vector.Distance(pos, m_NavUpGoal) < 1.2)
-		{
-			m_NavUp = false;
-			m_UpSearchIn = 0;
-			return;
-		}
-		if (m_NavUpStall > 8 || (m_Path.Count() == 0 && !moved))
+		float stallLimit = 4.5;
+		if (m_LowStance > 0 || m_HighPostActive)
+			stallLimit = 8;
+		if (m_NavUpStall > stallLimit)
 		{
 			if (m_PathIdx < m_Path.Count())
 			{
 				m_BlockedAscent = m_Path[m_PathIdx];
+				if (m_HighPostActive)
+				{
+					Print("[Bots] camp " + m_CampId + " role " + m_Role + ": high post blocked at " + pos + ", next " + m_BlockedAscent + ", waypoint " + m_PathIdx + "/" + m_Path.Count() + ", low " + m_LowStance);
+					if (pos[1] - GetGame().SurfaceY(pos[0], pos[2]) < 1.5)
+						RememberFailedPostEntrance();
+				}
 				m_BlockedAscentUntil = GetGame().GetTime() + 18000;
 			}
 			m_NavUp = false;
-			m_NavUpCool = 8;
+			m_NavUpCool = 2;
 			if (m_Role == BotsRoleId.HEAVY)
-				m_NavUpCool = 2;
+				m_NavUpCool = 1;
 			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": the way up stalled (stall " + Math.Round(m_NavUpStall) + " s, path " + m_Path.Count() + ")");
 			m_UpSearchIn = 0;                    // try a different ascent
 			m_Path.Clear();
-			return;
-		}
-		if (m_ReplanIn <= 0 && m_Path.Count() == 0)
-		{
-			m_ReplanIn = 3;
-			if (FindCampWayUp() || FindNavWayUp() || FindRampWayUp())
-				m_NavUpBest = PathLength(pos, m_Path, m_PathIdx);
 		}
 	}
 
@@ -4076,7 +5287,9 @@ class BotBrain : Managed
 			BotBrain brain = mate.Bots_GetBrain();
 			if (!brain || brain.m_CampId != m_CampId || brain.m_Target != m_Target)
 				continue;
-			if (m_Above && !brain.m_NavUp && !brain.m_ClimbPlan && brain.m_LadderIdx < 0)
+			if (brain.m_HighPostActive)
+				continue;
+			if (m_Above && brain.m_Role != BotsRoleId.HEAVY && !brain.m_NavUp && !brain.m_ClimbPlan && brain.m_LadderIdx < 0)
 				continue;
 			bool mateHeavy = brain.m_Role == BotsRoleId.HEAVY;
 			float distance = vector.Distance(mate.GetPosition(), brain.m_LastSeenPos);
@@ -4140,12 +5353,62 @@ class BotBrain : Managed
 				m_Tactic = BotTactic.NONE;
 			return;
 		}
+		if (m_NavUpCool > 0)
+		{
+			m_UpSearchIn = m_NavUpCool;
+			return;
+		}
+		if (SurveyAscent())
+			return;
 		int now = GetGame().GetTime();
 		if (now >= m_NextNoAscentLog)
 		{
 			m_NextNoAscentLog = now + 8000;
 			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": holding while looking for an ascent to " + m_LastSeenPos);
 		}
+	}
+
+	protected bool SurveyAscent()
+	{
+		vector current = m_Bot.GetPosition();
+		if (current[1] - GetGame().SurfaceY(current[0], current[2]) > 1.5)
+			return false;
+		AIWorld world = GetGame().GetWorld().GetAIWorld();
+		if (!world)
+			return false;
+		// Move around the structure on reachable ground when no entrance was found.
+		// A new viewpoint allows the next ascent search to discover another entrance.
+		for (int attempt = 0; attempt < 8; attempt++)
+		{
+			int sector = m_AscentSurvey % 8;
+			m_AscentSurvey++;
+			float angle = sector * 45;
+			vector point = m_LastSeenPos + Vector(angle, 0, 0).AnglesToVector() * 8;
+			point[1] = GetGame().SurfaceY(point[0], point[2]);
+			vector onMesh;
+			if (!world.SampleNavmeshPosition(point, 1.5, s_Filter, onMesh))
+				continue;
+			if (BotsUtil.Dist2D(current, onMesh) < 2 || Math.AbsFloat(onMesh[1] - point[1]) > 0.8 || DeepWater(onMesh))
+				continue;
+			array<vector> surveyPath = new array<vector>();
+			if (!world.FindPath(current, onMesh, s_Filter, surveyPath) || surveyPath.Count() < 2 || !WaterSafePath(surveyPath))
+				continue;
+			if (vector.Distance(surveyPath[surveyPath.Count() - 1], onMesh) > 1.5)
+				continue;
+			m_Path.Clear();
+			foreach (vector surveyPoint : surveyPath)
+				m_Path.Insert(surveyPoint);
+			m_PathIdx = 1;
+			m_PathGoal = onMesh;
+			m_NavUp = true;
+			m_NavUpBest = PathLength(current, m_Path, m_PathIdx);
+			m_NavUpStall = 0;
+			m_Tactic = BotTactic.NONE;
+			m_AvoidFor = 0;
+			Print("[Bots] camp " + m_CampId + " role " + m_Role + ": looking for another ascent from " + onMesh);
+			return true;
+		}
+		return false;
 	}
 
 	protected bool FindLadder()
@@ -4240,6 +5503,8 @@ class BotBrain : Managed
 			if (atTop && m_TowerClimb)
 			{
 				m_Perched = true;                // up the tower: holds it
+				if (m_HighPostActive)
+					m_HighPostGoal = m_Bot.GetPosition();
 				Arrive(BotTactic.HOLD);
 			}
 			if (atBottom)
@@ -4421,6 +5686,7 @@ class BotBrain : Managed
 		entry.Yaw = m_ClimbTakeoffYaw;
 		entry.Expires = GetGame().GetTime() + 180000;
 		s_ClimbEntries.Set(m_CampId, entry);
+		SaveProvenPostEntry(entry);
 		Print("[Bots] camp " + m_CampId + " confirmed climb landing " + landing + " from " + entry.Foot);
 	}
 
@@ -4529,7 +5795,7 @@ class BotBrain : Managed
 		{
 			vector t = s_EdgeTops[i];
 			vector f = s_EdgeFeet[i];
-			if (vector.Distance(t, m_ClimbFailed) < 1.5 || SpotTaken(f, 1.2))
+			if (vector.Distance(t, m_ClimbFailed) < 1.5 || (m_Role != BotsRoleId.HEAVY && SpotTaken(f, 1.2)))
 				continue;
 			float d = BotsUtil.Dist2D(me, f);
 			if (d >= best)
@@ -4722,9 +5988,12 @@ class BotBrain : Managed
 
 	// ---------------------------------------------------------------- aiming
 
-	protected void Aim(HumanInputController hic, float dt, bool turn, float wantYaw, bool pitch, float wantPitch)
+	protected void Aim(HumanInputController hic, float dt, bool turn, float wantYaw, bool pitch, float wantPitch, bool slowTurn = false)
 	{
 		float aimYaw = -hic.GetHeadingAngle() * Math.RAD2DEG;
+		float turnSpeed = TURN_SPEED;
+		if (slowTurn)
+			turnSpeed = 48;
 		float aimPitch = 0;
 		HumanCommandWeapons hcw = m_Bot.GetCommandModifier_Weapons();
 		if (hcw)
@@ -4767,7 +6036,7 @@ class BotBrain : Managed
 		if (turn)
 		{
 			m_AimErrYaw = BotsUtil.AngleDiff(wantYaw, aimYaw);
-			float maxStep = TURN_SPEED * dt;
+			float maxStep = turnSpeed * dt;
 			stepX = Math.Clamp(m_AimErrYaw * Math.Min(1, 12 * dt), -maxStep, maxStep);
 			if (Math.AbsFloat(m_AimErrYaw) > 0.3 && Math.AbsFloat(stepX) < 0.3)
 			{
@@ -4782,7 +6051,7 @@ class BotBrain : Managed
 		if (pitch)
 		{
 			m_AimErrPitch = Math.Clamp(wantPitch, -80, 80) - aimPitch;
-			float maxStepY = TURN_SPEED * 0.5 * dt;
+			float maxStepY = turnSpeed * 0.5 * dt;
 			stepY = Math.Clamp(m_AimErrPitch * Math.Min(1, 12 * dt), -maxStepY, maxStepY);
 		}
 		hic.OverrideAimChangeX(HumanInputControllerOverrideType.ENABLED, m_SignX * stepX * Math.DEG2RAD);
@@ -4865,7 +6134,7 @@ class BotBrain : Managed
 		}
 	}
 
-	protected void Shoot(float dt)
+	protected void Shoot(bool fireFromAscent)
 	{
 		Weapon_Base wpn = Weapon_Base.Cast(m_Bot.GetHumanInventory().GetEntityInHands());
 		if (!wpn || m_ReloadIn >= 0 || !m_Target)
@@ -4881,7 +6150,6 @@ class BotBrain : Managed
 		bool aimed = Math.AbsFloat(m_AimErrYaw) < 6;
 		if (!aimed && m_AimingFor < 1.5)
 			return;
-		m_FireIn -= dt;
 		if (m_FireIn > 0)
 			return;
 		if (m_MagWeapon != wpn)
@@ -4911,7 +6179,12 @@ class BotBrain : Managed
 			NewOffset();
 			m_FireIn = 0.5;
 			m_FriendInWay += 0.5;
-			if (m_FriendInWay >= 1.5 && !m_FollowingLeader && m_Tactic != BotTactic.MOVE && m_Tactic != BotTactic.HIDE)
+			if (m_FriendInWay >= 1.5 && fireFromAscent)
+			{
+				m_FriendInWay = 0;
+				m_DeckFireRetryIn = 1.3;     // let the ascent continue if the firing lane stays blocked
+			}
+			else if (m_FriendInWay >= 1.5 && !m_FollowingLeader && m_Tactic != BotTactic.MOVE && m_Tactic != BotTactic.HIDE)
 			{
 				m_FriendInWay = 0;
 				StepAside();

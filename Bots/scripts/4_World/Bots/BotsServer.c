@@ -377,13 +377,17 @@ class BotsServer
 				if (nav.Ready || nav.Busy || GetGame().GetTime() < nav.RetryAt)
 					continue;
 			}
-			if (busy || NearestPlayer(camp.Pos, players) > want + 60)
-				continue;
 			if (!nav)
 			{
 				nav = new BotsNavGrid(camp.Id, camp.Pos, want);
 				m_Nav.Set(camp.Id, nav);
+				// Cached navigation does not depend on a nearby player or free camera.
+				// Only new collision scans require the geometry to be active.
+				if (nav.LoadSaved())
+					continue;
 			}
+			if (busy || NearestPlayer(camp.Pos, players) > want + 60)
+				continue;
 			nav.NavStart();
 			if (nav.Busy)
 				busy = true;
@@ -705,6 +709,21 @@ class BotsServer
 		pos[0] = pos[0] + Math.Cos(ang) * r;
 		pos[2] = pos[2] + Math.Sin(ang) * r;
 		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+		if (GetGame().GetWaterDepth(pos) > 0.65)
+		{
+			for (int dryTry = 0; dryTry < 12; dryTry++)
+			{
+				float dryAngle = Math.RandomFloat(0, Math.PI2);
+				float dryRadius = Math.RandomFloat(0, Math.Max(2, camp.Radius * 0.7));
+				vector dryPos = camp.Pos + Vector(Math.Cos(dryAngle) * dryRadius, 0, Math.Sin(dryAngle) * dryRadius);
+				dryPos[1] = GetGame().SurfaceY(dryPos[0], dryPos[2]);
+				if (GetGame().GetWaterDepth(dryPos) <= 0.65)
+				{
+					pos = dryPos;
+					break;
+				}
+			}
+		}
 
 		PlayerBase bot = PlayerBase.Cast(GetGame().CreateObject(body, pos, false, true, true));
 		if (!bot && body != "SurvivorM_Mirek")
@@ -725,6 +744,7 @@ class BotsServer
 		BotBrain brain = new BotBrain(bot, camp, role, cfg);
 		bot.Bots_SetBrain(brain, camp.Faction);
 		m_Alive.Insert(bot);
+		brain.StartHighPost();
 		return bot;
 	}
 
